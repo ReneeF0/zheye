@@ -27,6 +27,8 @@ import {
     createBookmarkPayload,
     getPlainExcerpt,
     stripReasoningFromText,
+    upgradeFrontendCodeBlocksInHtml,
+    buildAutoResizeSrcdoc,
 } from './capture.js';
 import {
     exportBookmarkHtml,
@@ -927,8 +929,31 @@ function renderDetailView(container) {
     });
 }
 
+const iframeRegistry = new Map();
+let iframeMessageBound = false;
+
+function ensureIframeHeightListener() {
+    if (iframeMessageBound) return;
+    iframeMessageBound = true;
+    window.addEventListener('message', (e) => {
+        const data = e.data;
+        if (!data || data.type !== 'zheye-iframe-height' || !data.token) return;
+        const fr = iframeRegistry.get(data.token);
+        if (!fr || !fr.isConnected) {
+            iframeRegistry.delete(data.token);
+            return;
+        }
+        const h = Math.min(2600, Math.max(36, Math.ceil(Number(data.height) || 0)));
+        if (h > 0) {
+            fr.style.height = `${h}px`;
+        }
+    });
+}
+
 function renderStageEntries(stageEl, entries, theme) {
     if (!stageEl) return;
+    ensureIframeHeightListener();
+    iframeRegistry.clear();
     stageEl.innerHTML = '';
 
     for (const entry of entries) {
@@ -998,11 +1023,13 @@ function renderStageEntries(stageEl, entries, theme) {
                 background: ${isDark ? '#141518' : '#F2EDE4'};
               }
               .zheye-iframe-frame {
+                display: block;
                 width: 100%;
-                border: 1px solid ${isDark ? '#2E313A' : '#E5DFD3'};
+                border: none;
                 border-radius: 10px;
                 background: transparent;
-                margin: 8px 0;
+                margin: 6px 0;
+                overflow: hidden;
               }
               ${modalState.hideReasoning ? '.mes_reasoning, .reasoning_block, details.reasoning { display: none !important; }' : ''}
             `;
@@ -1011,21 +1038,28 @@ function renderStageEntries(stageEl, entries, theme) {
             styleEl.textContent = baseCss + '\n' + (entry.extractedStyles || '');
             shadow.appendChild(styleEl);
 
+            const rawRendered = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
+            const upgraded = upgradeFrontendCodeBlocksInHtml(rawRendered, entry.iframes || []);
+
             const contentWrap = document.createElement('div');
             contentWrap.className = 'zheye-shadow-content';
-            contentWrap.innerHTML = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
+            contentWrap.innerHTML = upgraded.html;
 
-            // 还原同源/srcdoc iframe 占位槽
-            if (Array.isArray(entry.iframes) && entry.iframes.length > 0) {
+            // 还原前端代码块与同源 iframe 占位槽（自带自适应高度，无边框无缝融入）
+            if (upgraded.iframes.length > 0) {
+                const baseHref = `${window.location.origin}/`;
                 contentWrap.querySelectorAll('.zheye-iframe-slot').forEach((slot) => {
                     const idx = Number(slot.getAttribute('data-iframe-idx'));
-                    const info = entry.iframes[idx];
+                    const info = upgraded.iframes[idx];
                     if (info?.srcdoc) {
+                        const token = `zyfr_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
                         const fr = document.createElement('iframe');
                         fr.className = 'zheye-iframe-frame';
-                        fr.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-                        fr.style.height = `${info.height || 360}px`;
-                        fr.srcdoc = info.srcdoc;
+                        fr.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-forms');
+                        fr.setAttribute('scrolling', 'no');
+                        fr.style.height = `${info.height > 30 ? info.height : 72}px`;
+                        iframeRegistry.set(token, fr);
+                        fr.srcdoc = buildAutoResizeSrcdoc(info.srcdoc, token, { baseHref });
                         slot.replaceWith(fr);
                     }
                 });

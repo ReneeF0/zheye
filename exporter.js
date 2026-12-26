@@ -6,7 +6,7 @@
  * - JSON 备份包：ST / SD / TT 三端无损迁移
  */
 
-import { stripReasoningFromText } from './capture.js';
+import { stripReasoningFromText, upgradeFrontendCodeBlocksInHtml, buildAutoResizeSrcdoc } from './capture.js';
 import { MODULE_NAME, getSettings } from './storage.js';
 
 function escapeHtml(str) {
@@ -58,12 +58,17 @@ function renderEntryHtmlForExport(entry, idx, hideReasoning) {
         ? ` · Roll ${entry.swipeId + 1}`
         : '';
 
-    let bodyHtml = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
+    const rawBodyHtml = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
+    const upgraded = upgradeFrontendCodeBlocksInHtml(rawBodyHtml, entry.iframes || []);
+    let bodyHtml = upgraded.html;
 
-    // 将 iframe 占位槽还原为 sandboxed iframe
-    if (Array.isArray(entry.iframes) && entry.iframes.length > 0) {
-        entry.iframes.forEach((fr, fIdx) => {
-            const iframeTag = `<iframe class="zy-exp-iframe" sandbox="allow-scripts allow-same-origin" style="height:${fr.height || 360}px" srcdoc="${escapeHtml(fr.srcdoc || '')}"></iframe>`;
+    // 将前端代码块与 iframe 占位槽还原为自适应高度的 sandboxed iframe
+    if (upgraded.iframes.length > 0) {
+        upgraded.iframes.forEach((fr, fIdx) => {
+            const token = `exp_${idx}_${entry.mesId}_${fIdx}`;
+            const enhancedDoc = buildAutoResizeSrcdoc(fr.srcdoc || '', token);
+            const initH = fr.height > 30 ? fr.height : 84;
+            const iframeTag = `<iframe class="zy-exp-iframe" data-zy-token="${token}" sandbox="allow-scripts allow-same-origin allow-popups allow-forms" scrolling="no" style="height:${initH}px" srcdoc="${escapeHtml(enhancedDoc)}"></iframe>`;
             bodyHtml = bodyHtml.replace(
                 new RegExp(`<div[^>]*class=["'][^"']*zheye-iframe-slot[^"']*["'][^>]*data-iframe-idx=["']${fIdx}["'][^>]*><\\/div>`, 'i'),
                 iframeTag,
@@ -262,11 +267,13 @@ export function buildStandaloneHtml(bookmarks, { title = '折页 · 聊天摘录
   }
   .zy-exp-render img { max-width: 100%; height: auto; border-radius: 8px; }
   .zy-exp-iframe {
+    display: block;
     width: 100%;
-    border: 1px solid var(--border);
+    border: none;
     border-radius: 10px;
     background: transparent;
-    margin: 10px 0;
+    margin: 8px 0;
+    overflow: hidden;
   }
   .zy-exp-reason {
     margin: 8px 0 12px;
@@ -320,6 +327,16 @@ export function buildStandaloneHtml(bookmarks, { title = '折页 · 聊天摘录
     </div>
     ${body}
   </main>
+  <script>
+    window.addEventListener('message', function(e) {
+      var d = e.data;
+      if (!d || d.type !== 'zheye-iframe-height' || !d.token) return;
+      var fr = document.querySelector('iframe[data-zy-token="' + String(d.token).replace(/"/g, '') + '"]');
+      if (!fr) return;
+      var h = Math.min(2600, Math.max(36, Math.ceil(Number(d.height) || 0)));
+      if (h > 0) fr.style.height = h + 'px';
+    });
+  </script>
 </body>
 </html>`;
 }
