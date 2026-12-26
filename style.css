@@ -1,0 +1,1104 @@
+/* =========================================================
+ * 折页 · 聊天收藏插件样式表
+ * 设计原则：零 backdrop-filter（无 GPU 模糊发烫）、书页级排版呼吸感、
+ * 晨纸(paper)/墨夜(ink)双主题、兼容 iOS/Android 安全区与 TT Layout ABI
+ * ========================================================= */
+
+[data-zheye-theme="paper"] {
+    --zy-bg: #f6f3ec;
+    --zy-surface: #ffffff;
+    --zy-surface-2: #f1ece2;
+    --zy-user-bg: #f5f0e7;
+    --zy-border: #e5dfd2;
+    --zy-border-strong: #d5ccbc;
+    --zy-text: #23201c;
+    --zy-muted: #787065;
+    --zy-accent: #b84a39;
+    --zy-accent-soft: #f7e6e2;
+    --zy-danger: #c0392b;
+    --zy-shadow: 0 8px 28px rgba(35, 32, 28, 0.12);
+    --zy-shadow-sm: 0 2px 10px rgba(35, 32, 28, 0.08);
+}
+
+[data-zheye-theme="ink"] {
+    --zy-bg: #141518;
+    --zy-surface: #1d1f24;
+    --zy-surface-2: #262931;
+    --zy-user-bg: #23262e;
+    --zy-border: #2e323c;
+    --zy-border-strong: #3c414e;
+    --zy-text: #eceae4;
+    --zy-muted: #98958d;
+    --zy-accent: #d68c6b;
+    --zy-accent-soft: rgba(214, 140, 107, 0.14);
+    --zy-danger: #e06c65;
+    --zy-shadow: 0 10px 32px rgba(0, 0, 0, 0.45);
+    --zy-shadow-sm: 0 3px 12px rgba(0, 0, 0, 0.32);
+}
+
+/* ---------- 楼层顶部 & 底部触点 ---------- */
+
+.zheye-floor-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 26px;
+    height: 26px;
+    padding: 0 5px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    opacity: 0.56;
+    cursor: pointer;
+    vertical-align: middle;
+    transition: opacity 0.14s ease, color 0.14s ease, transform 0.12s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.zheye-floor-btn:hover,
+.zheye-floor-btn:active {
+    opacity: 0.96;
+}
+
+.zheye-floor-btn.is-saved {
+    opacity: 1;
+    color: #c75b46;
+}
+
+.zheye-floor-btn.has-other-rolls {
+    opacity: 0.85;
+    color: #c75b46;
+}
+
+.zheye-btn-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+}
+
+.zheye-btn-badge {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    padding: 1px 4px;
+    border-radius: 999px;
+    background: rgba(199, 91, 70, 0.16);
+    color: #c75b46;
+}
+
+.zheye-floor-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 100%;
+    pointer-events: none;
+}
+
+.zheye-floor-bar > * {
+    pointer-events: auto;
+}
+
+.zheye-floor-bar--top {
+    margin-bottom: 2px;
+}
+
+.zheye-floor-bar--bottom {
+    margin-top: 6px;
+    padding-top: 2px;
+}
+
+/* 跳转楼层后的短暂柔和边框高亮 */
+.zheye-jump-highlight {
+    outline: 2px solid #c75b46 !important;
+    outline-offset: 2px;
+    border-radius: 10px;
+    transition: outline-color 0.4s ease;
+}
+
+/* ---------- 全局三入口（魔法棒 / 输入框 / 悬浮球） ---------- */
+
+.zheye-wand-ico {
+    display: inline-flex;
+    align-items: center;
+    color: #c75b46;
+}
+
+.zheye-input-entry {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    cursor: pointer;
+    opacity: 0.78;
+    transition: opacity 0.15s ease, color 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.zheye-input-entry:hover {
+    opacity: 1;
+    color: #c75b46;
+}
+
+.zheye-float-bubble {
+    position: fixed;
+    z-index: 9800;
+    width: 42px;
+    height: 42px;
+    border-radius: 999px;
+    border: 1px solid var(--zy-border-strong);
+    background: var(--zy-surface);
+    color: var(--zy-accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: var(--zy-shadow-sm);
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 0.15s ease, right 0.2s ease;
+}
+
+.zheye-float-bubble.is-dragging {
+    transition: none;
+    transform: scale(1.06);
+}
+
+/* ---------- 楼层快捷操作弹层 (Popover / Bottom Sheet) ---------- */
+
+.zheye-pop-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10200;
+    background: rgba(14, 15, 18, 0.46);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: 12px;
+    padding-bottom: calc(12px + var(--tt-inset-bottom, env(safe-area-inset-bottom, 0px)) + var(--tt-ime-bottom, 0px));
+}
+
+@media (min-width: 720px) {
+    .zheye-pop-backdrop {
+        align-items: center;
+    }
+}
+
+.zheye-pop-sheet {
+    width: 100%;
+    max-width: 430px;
+    max-height: 82vh;
+    overflow-y: auto;
+    background: var(--zy-surface);
+    color: var(--zy-text);
+    border: 1px solid var(--zy-border);
+    border-radius: 18px;
+    padding: 16px;
+    box-shadow: var(--zy-shadow);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+}
+
+.zheye-pop-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.zheye-pop-title {
+    font-size: 15px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.zheye-pop-badge {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.zheye-pop-sub {
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--zy-muted);
+}
+
+.zheye-pop-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.zheye-pop-btn {
+    width: 100%;
+    text-align: left;
+    border: 1px solid var(--zy-border);
+    background: var(--zy-bg);
+    color: var(--zy-text);
+    border-radius: 12px;
+    padding: 11px 13px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.zheye-pop-btn:hover {
+    border-color: var(--zy-border-strong);
+}
+
+.zheye-pop-btn.is-primary {
+    border-color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+}
+
+.zheye-pop-btn.is-danger {
+    border-color: rgba(192, 57, 43, 0.35);
+    color: var(--zy-danger);
+}
+
+.zheye-pop-btn-title {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.zheye-pop-btn-desc {
+    font-size: 12px;
+    color: var(--zy-muted);
+    line-height: 1.4;
+}
+
+.zheye-pop-range {
+    margin-top: 10px;
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--zy-bg);
+    border: 1px solid var(--zy-border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.zheye-pop-recipe {
+    margin-top: 12px;
+    border-top: 1px solid var(--zy-border);
+    padding-top: 10px;
+}
+
+.zheye-pop-recipe summary {
+    font-size: 12.5px;
+    color: var(--zy-muted);
+    cursor: pointer;
+    user-select: none;
+}
+
+.zheye-pop-recipe-body {
+    margin-top: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.zheye-pop-foot {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--zy-border);
+    text-align: right;
+}
+
+/* ---------- 全局折页收藏馆 Modal ---------- */
+
+.zheye-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10100;
+    background: rgba(14, 15, 18, 0.52);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+}
+
+@media (min-width: 760px) {
+    .zheye-modal-backdrop {
+        padding: 22px;
+    }
+}
+
+.zheye-modal-shell {
+    width: 100%;
+    height: 100%;
+    max-width: 820px;
+    max-height: 100%;
+    background: var(--zy-bg);
+    color: var(--zy-text);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+    padding-top: var(--tt-inset-top, env(safe-area-inset-top, 0px));
+    padding-bottom: calc(var(--tt-inset-bottom, env(safe-area-inset-bottom, 0px)) + var(--tt-ime-bottom, 0px));
+}
+
+@media (min-width: 760px) {
+    .zheye-modal-shell {
+        height: min(88vh, 840px);
+        border-radius: 18px;
+        border: 1px solid var(--zy-border);
+        box-shadow: var(--zy-shadow);
+        padding-top: 0;
+        padding-bottom: 0;
+    }
+}
+
+.zheye-header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    background: var(--zy-surface);
+    border-bottom: 1px solid var(--zy-border);
+}
+
+.zheye-header-left,
+.zheye-header-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.zheye-brand {
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+
+.zheye-count-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: var(--zy-muted);
+    background: var(--zy-surface-2);
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.zheye-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 14px 16px 28px;
+}
+
+/* ---------- 通用轻量化控件 ---------- */
+
+.zheye-icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    border: 1px solid var(--zy-border);
+    background: var(--zy-bg);
+    color: var(--zy-text);
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+
+.zheye-pill-btn {
+    border: 1px solid var(--zy-border);
+    background: var(--zy-bg);
+    color: var(--zy-text);
+    border-radius: 999px;
+    padding: 5px 12px;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.zheye-pill-btn.is-active {
+    border-color: var(--zy-accent);
+    color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+}
+
+.zheye-btn {
+    border: 1px solid var(--zy-border-strong);
+    background: var(--zy-surface);
+    color: var(--zy-text);
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.zheye-btn.is-accent {
+    background: var(--zy-accent);
+    border-color: var(--zy-accent);
+    color: #ffffff;
+}
+
+.zheye-btn.is-danger-ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--zy-danger);
+}
+
+.zheye-btn.is-full {
+    width: 100%;
+}
+
+.zheye-link-btn {
+    border: none;
+    background: transparent;
+    color: var(--zy-accent);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 2px 0;
+}
+
+.zheye-input,
+.zheye-select,
+.zheye-textarea {
+    width: 100%;
+    border: 1px solid var(--zy-border);
+    background: var(--zy-surface);
+    color: var(--zy-text);
+    border-radius: 10px;
+    padding: 8px 11px;
+    font-size: 13.5px;
+    outline: none;
+    font-family: inherit;
+    box-sizing: border-box;
+}
+
+.zheye-input:focus,
+.zheye-select:focus,
+.zheye-textarea:focus {
+    border-color: var(--zy-accent);
+}
+
+.zheye-field-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+}
+
+.zheye-inline-add {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.zheye-inline-add .zheye-btn {
+    flex: 0 0 auto;
+}
+
+/* ---------- 工具栏与筛选 ---------- */
+
+.zheye-toolbar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.zheye-scope-tabs {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+}
+
+.zheye-tab {
+    flex: 0 0 auto;
+    border: 1px solid var(--zy-border);
+    background: var(--zy-surface);
+    color: var(--zy-muted);
+    border-radius: 999px;
+    padding: 5px 13px;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.zheye-tab.is-active {
+    background: var(--zy-text);
+    color: var(--zy-surface);
+    border-color: var(--zy-text);
+    font-weight: 600;
+}
+
+.zheye-filter-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+}
+
+@media (max-width: 560px) {
+    .zheye-filter-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.zheye-filter-row .zheye-select {
+    font-size: 12px;
+    padding: 6px 8px;
+}
+
+/* ---------- 卡片流（高性能 contain） ---------- */
+
+.zheye-card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.zheye-card {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 14px 16px;
+    cursor: pointer;
+    contain: content;
+    transition: border-color 0.14s ease;
+}
+
+.zheye-card:hover {
+    border-color: var(--zy-border-strong);
+}
+
+.zheye-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.zheye-card-who {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+}
+
+.zheye-char-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--zy-text);
+}
+
+.zheye-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    color: var(--zy-muted);
+}
+
+.zheye-kind-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+    padding: 1px 7px;
+    border-radius: 999px;
+}
+
+.zheye-time {
+    font-size: 11.5px;
+    color: var(--zy-muted);
+    white-space: nowrap;
+}
+
+.zheye-card-title {
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 15.5px;
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+.zheye-card-prompt {
+    font-size: 12.5px;
+    color: var(--zy-muted);
+    background: var(--zy-user-bg);
+    border-left: 2px solid var(--zy-accent);
+    padding: 5px 9px;
+    border-radius: 6px;
+    margin-bottom: 7px;
+}
+
+.zheye-card-excerpt {
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 14.5px;
+    line-height: 1.75;
+    color: var(--zy-text);
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.zheye-card-foot {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--zy-border);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.zheye-card-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.zheye-mini-pill {
+    font-size: 11px;
+    color: var(--zy-muted);
+    background: var(--zy-surface-2);
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.zheye-mini-pill.is-tag {
+    color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+}
+
+.zheye-card-note {
+    font-size: 12px;
+    color: var(--zy-muted);
+}
+
+.zheye-empty {
+    text-align: center;
+    padding: 46px 20px;
+    background: var(--zy-surface);
+    border: 1px dashed var(--zy-border-strong);
+    border-radius: 16px;
+}
+
+.zheye-empty-title {
+    font-family: "Noto Serif SC", "Songti SC", serif;
+    font-size: 16px;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.zheye-empty-desc {
+    font-size: 13px;
+    color: var(--zy-muted);
+    line-height: 1.6;
+}
+
+.zheye-load-more {
+    text-align: center;
+    margin-top: 14px;
+}
+
+/* ---------- 详情阅读视图 ---------- */
+
+.zheye-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.zheye-detail-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.zheye-detail-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.zheye-seg-group {
+    display: inline-flex;
+    background: var(--zy-surface-2);
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--zy-border);
+}
+
+.zheye-seg {
+    border: none;
+    background: transparent;
+    color: var(--zy-muted);
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+
+.zheye-seg.is-active {
+    background: var(--zy-surface);
+    color: var(--zy-text);
+    font-weight: 600;
+}
+
+.zheye-parallel-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 12px;
+    padding: 9px 12px;
+}
+
+.zheye-parallel-label {
+    font-size: 12px;
+    color: var(--zy-muted);
+    font-weight: 600;
+}
+
+.zheye-parallel-pills {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.zheye-detail-meta {
+    padding: 0 2px;
+}
+
+.zheye-detail-kicker {
+    font-size: 12.5px;
+    color: var(--zy-accent);
+    font-weight: 600;
+}
+
+.zheye-detail-title {
+    margin: 5px 0 0;
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 19px;
+    line-height: 1.4;
+}
+
+.zheye-stage {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.zheye-entry-block {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 16px 18px;
+}
+
+.zheye-entry-block.is-user {
+    background: var(--zy-user-bg);
+    border-left: 3px solid var(--zy-accent);
+}
+
+.zheye-entry-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--zy-border);
+}
+
+.zheye-entry-name {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.zheye-raw-prose {
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 15.5px;
+    line-height: 1.85;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.zheye-reason-box {
+    margin-bottom: 12px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    border: 1px dashed var(--zy-border-strong);
+    font-size: 12.5px;
+    color: var(--zy-muted);
+}
+
+.zheye-reason-text {
+    margin-top: 6px;
+    line-height: 1.65;
+}
+
+.zheye-detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.zheye-export-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+@media (max-width: 540px) {
+    .zheye-export-panel {
+        grid-template-columns: 1fr;
+    }
+}
+
+.zheye-export-opt {
+    text-align: left;
+    border: 1px solid var(--zy-border);
+    background: var(--zy-surface);
+    color: var(--zy-text);
+    border-radius: 12px;
+    padding: 11px 13px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.zheye-export-opt strong {
+    font-size: 13.5px;
+}
+
+.zheye-export-opt span {
+    font-size: 11.5px;
+    color: var(--zy-muted);
+}
+
+.zheye-context-peek {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 12px 14px;
+}
+
+.zheye-peek-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.zheye-peek-loading {
+    font-size: 13px;
+    color: var(--zy-muted);
+    padding: 8px 0;
+}
+
+.zheye-peek-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.zheye-peek-item {
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--zy-bg);
+    border: 1px solid var(--zy-border);
+}
+
+.zheye-peek-item.is-target {
+    border-color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+}
+
+.zheye-peek-who {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--zy-muted);
+    margin-bottom: 4px;
+}
+
+.zheye-peek-text {
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+/* ---------- 创作配方卡片 ---------- */
+
+.zheye-recipe-card {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+}
+
+.zheye-recipe-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.zheye-save-hint {
+    font-size: 11.5px;
+    color: var(--zy-muted);
+    font-weight: 400;
+}
+
+.zheye-label {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--zy-muted);
+}
+
+.zheye-tag-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.zheye-chip {
+    border: 1px solid var(--zy-border);
+    background: var(--zy-bg);
+    color: var(--zy-text);
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.zheye-chip.is-selected {
+    border-color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+    color: var(--zy-accent);
+    font-weight: 600;
+}
+
+/* ---------- 设置页面 ---------- */
+
+.zheye-settings {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.zheye-set-group {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.zheye-set-group h4 {
+    margin: 0 0 2px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--zy-accent);
+}
+
+.zheye-switch-row,
+.zheye-select-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13.5px;
+}
+
+.zheye-select-row .zheye-select {
+    width: auto;
+    max-width: 60%;
+}
+
+.zheye-storage-info {
+    font-size: 13px;
+    color: var(--zy-muted);
+    background: var(--zy-bg);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.zheye-set-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+}
+
+/* ---------- 轻提示与 Roll 切换横幅 ---------- */
+
+.zheye-toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(28px + var(--tt-inset-bottom, env(safe-area-inset-bottom, 0px)));
+    transform: translate(-50%, 16px);
+    z-index: 10500;
+    background: #23201c;
+    color: #f6f3ec;
+    padding: 9px 16px;
+    border-radius: 999px;
+    font-size: 13px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.zheye-toast.is-show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+}
+
+.zheye-swipe-banner {
+    position: fixed;
+    left: 50%;
+    bottom: calc(22px + var(--tt-inset-bottom, env(safe-area-inset-bottom, 0px)));
+    transform: translateX(-50%);
+    z-index: 10400;
+    background: var(--zy-surface);
+    color: var(--zy-text);
+    border: 1px solid var(--zy-border-strong);
+    border-radius: 14px;
+    padding: 9px 12px;
+    box-shadow: var(--zy-shadow);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12.5px;
+    max-width: calc(100vw - 24px);
+}

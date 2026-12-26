@@ -1,0 +1,16 @@
+{
+    "display_name": "折页 · 聊天收藏",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "Zheye",
+    "version": "1.0.0",
+    "minimum_client_version": "1.12.0",
+    "hooks": {
+        "activate": "onActivate",
+        "clean": "onClean",
+        "chatSurface": "registerChatSurface"
+    }
+}
