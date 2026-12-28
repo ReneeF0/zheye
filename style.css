@@ -1102,3 +1102,98 @@
     font-size: 12.5px;
     max-width: calc(100vw - 24px);
 }
+
+/* ---------- 导出面板 & 一键分享打码卡片（零毛玻璃） ---------- */
+
+.zheye-export-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.zheye-mask-box {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.zheye-mask-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    cursor: pointer;
+}
+
+.zheye-mask-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--zy-text);
+}
+
+.zheye-mask-sub {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--zy-muted);
+}
+
+.zheye-mask-switch {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--zy-accent);
+    cursor: pointer;
+    flex: 0 0 auto;
+}
+
+.zheye-mask-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--zy-border);
+}
+
+.zheye-mask-styles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.zheye-mask-subopt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12.5px;
+    color: var(--zy-muted);
+}
+
+.zheye-mask-legend-opt {
+    font-size: 12.5px;
+    color: var(--zy-muted);
+}
+
+.zheye-mask-preview {
+    background: var(--zy-bg);
+    border: 1px solid var(--zy-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+
+.zheye-mask-preview-lbl {
+    font-size: 11px;
+    color: var(--zy-muted);
+    margin-bottom: 5px;
+    letter-spacing: 0.04em;
+}
+
+.zheye-mask-preview-text {
+    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    font-size: 14.5px;
+    line-height: 1.85;
+    color: var(--zy-text);
+}

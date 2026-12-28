@@ -37,6 +37,15 @@ import {
     exportBookmarkMarkdown,
     exportBookmarksJson,
 } from './exporter.js';
+import {
+    MASK_STYLES,
+    DEFAULT_MASK_PREFS,
+    collectAutoMaskTargets,
+    splitWordList,
+    renderMaskTokenHtml,
+    getStyleMeta,
+    getMaskCssRules,
+} from './masking.js';
 
 const ICON_BOOKMARK_OUTLINE = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5v16.2l-6-3.7-6 3.7V4.5z"/></svg>`;
 const ICON_BOOKMARK_FILLED = `<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4.5A1.5 1.5 0 0 1 7.5 3h9A1.5 1.5 0 0 1 18 4.5v16.2l-6-3.7-6 3.7V4.5z"/></svg>`;
@@ -314,6 +323,16 @@ const modalState = {
     filterTag: '',
     pageLimit: 30,
 };
+
+function ensurePreviewMaskCss() {
+    if (document.getElementById('zheye-mask-preview-css')) return;
+    const styleEl = document.createElement('style');
+    styleEl.id = 'zheye-mask-preview-css';
+    const lightCss = getMaskCssRules(false, '[data-zheye-theme="paper"]');
+    const darkCss = getMaskCssRules(true, '[data-zheye-theme="ink"]');
+    styleEl.textContent = lightCss + '\n' + darkCss;
+    document.head.appendChild(styleEl);
+}
 
 let modalRoot = null;
 
@@ -686,23 +705,26 @@ function renderDetailView(container) {
           <button type="button" class="zheye-btn is-danger-ghost" data-dact="delete">删除</button>
         </div>
 
-        <div class="zheye-export-panel" id="zheye-export-panel" hidden>
-          <button type="button" class="zheye-export-opt" data-exp="html">
-            <strong>独立精装 HTML（推荐）</strong>
-            <span>完整保留正则渲染、样式与交互，手机浏览器直接打开</span>
-          </button>
-          <button type="button" class="zheye-export-opt" data-exp="png">
-            <strong>高清书签长图 PNG</strong>
-            <span>杂志书页排版高清长图，适合存相册与分享</span>
-          </button>
-          <button type="button" class="zheye-export-opt" data-exp="md">
-            <strong>纯净 Markdown (.md)</strong>
-            <span>干净文学排版，适合导入笔记或阅读器</span>
-          </button>
-          <button type="button" class="zheye-export-opt" data-exp="json">
-            <strong>单条 JSON 档案</strong>
-            <span>保留全部数据与配方，随时导入还原</span>
-          </button>
+        <div class="zheye-export-wrap" id="zheye-export-panel" hidden>
+          <div class="zheye-mask-box" id="zheye-mask-box"></div>
+          <div class="zheye-export-panel">
+            <button type="button" class="zheye-export-opt" data-exp="html">
+              <strong>独立精装 HTML（推荐）</strong>
+              <span>保留正则渲染与交互，支持一键打码</span>
+            </button>
+            <button type="button" class="zheye-export-opt" data-exp="png">
+              <strong>高清书签长图 PNG</strong>
+              <span>2x 书页排版长图，支持一键打码</span>
+            </button>
+            <button type="button" class="zheye-export-opt" data-exp="md">
+              <strong>纯净 Markdown (.md)</strong>
+              <span>干净文学排版，适合导入笔记或阅读器</span>
+            </button>
+            <button type="button" class="zheye-export-opt" data-exp="json">
+              <strong>单条 JSON 档案</strong>
+              <span>保留全部数据与配方，随时导入还原</span>
+            </button>
+          </div>
         </div>
 
         <div class="zheye-context-peek" id="zheye-context-peek" hidden></div>
@@ -752,6 +774,166 @@ function renderDetailView(container) {
     // 挂载正文内容（渲染模式使用 Shadow DOM 隔离正则样式）
     const stage = container.querySelector('#zheye-detail-stage');
     renderStageEntries(stage, entries, settings.theme);
+
+    // 挂载导出面板内的一键打码配置与实时小样预览
+    ensurePreviewMaskCss();
+    const autoTargets = collectAutoMaskTargets(bookmark, getSTContext());
+    const maskDraft = {
+        charText: autoTargets.charNames.join('、'),
+        userText: autoTargets.userNames.join('、'),
+        customText: settings.maskPrefs?.extraWords || '',
+    };
+
+    const getCurrentMaskOptions = () => {
+        const mp = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+        return {
+            ...mp,
+            charNames: splitWordList(maskDraft.charText),
+            userNames: splitWordList(maskDraft.userText),
+            customWords: splitWordList(maskDraft.customText),
+        };
+    };
+
+    const renderMaskBox = () => {
+        const box = container.querySelector('#zheye-mask-box');
+        if (!box) return;
+        const mp = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+        const styleMeta = getStyleMeta(mp.style);
+        const sampleChar = splitWordList(maskDraft.charText)[0] || bookmark.chat?.characterName || '角色名';
+        const sampleUser = splitWordList(maskDraft.userText)[0] || bookmark.chat?.userName || '你的名字';
+        const sampleCustom = splitWordList(maskDraft.customText)[0] || '';
+
+        const previewHtml = `「${renderMaskTokenHtml(sampleChar, 'char', mp)}」抬眼看向「${renderMaskTokenHtml(sampleUser, 'user', mp)}」${sampleCustom ? `，低声提起了${renderMaskTokenHtml(sampleCustom, 'custom', mp)}。` : '，轻声唤了一句。'}`;
+
+        box.innerHTML = `
+          <label class="zheye-mask-head">
+            <div>
+              <div class="zheye-mask-title">分享一键打码（PNG / HTML）</div>
+              <div class="zheye-mask-sub">自动匹配 {{char}} 与 {{user}}，导出原图与网页均生效</div>
+            </div>
+            <input type="checkbox" class="zheye-mask-switch" data-mact="toggle" ${mp.enabled ? 'checked' : ''}>
+          </label>
+          ${mp.enabled ? `
+            <div class="zheye-mask-body">
+              <div class="zheye-field-row">
+                <label class="zheye-label">
+                  <span>Char 名称（自动匹配，可添昵称）</span>
+                  <input type="text" class="zheye-input" data-mfield="charText" value="${escapeHtml(maskDraft.charText)}" placeholder="如：周见深、阿深">
+                </label>
+                <label class="zheye-label">
+                  <span>User 名称（自动匹配，可添昵称）</span>
+                  <input type="text" class="zheye-input" data-mfield="userText" value="${escapeHtml(maskDraft.userText)}" placeholder="输入你的人设名">
+                </label>
+              </div>
+              <label class="zheye-label">
+                <span>额外自定义打码词（逗号或顿号隔开，自动记住）</span>
+                <input type="text" class="zheye-input" data-mfield="customText" value="${escapeHtml(maskDraft.customText)}" placeholder="如：地名、配角名、私密昵称">
+              </label>
+
+              <div class="zheye-label">
+                <span>打码样式（9 款）</span>
+                <div class="zheye-mask-styles">
+                  ${MASK_STYLES.map((st) => `
+                    <button type="button" class="zheye-chip ${mp.style === st.id ? 'is-selected' : ''}" data-mstyle="${st.id}" title="${escapeHtml(st.desc)}">${escapeHtml(st.label)}</button>
+                  `).join('')}
+                </div>
+              </div>
+
+              ${mp.style === 'blur' ? `
+                <div class="zheye-mask-subopt">
+                  <span>模糊强度</span>
+                  <div class="zheye-seg-group">
+                    <button type="button" class="zheye-seg ${mp.blurLevel === 'soft' ? 'is-active' : ''}" data-mblur="soft">轻</button>
+                    <button type="button" class="zheye-seg ${mp.blurLevel === 'medium' ? 'is-active' : ''}" data-mblur="medium">中</button>
+                    <button type="button" class="zheye-seg ${mp.blurLevel === 'strong' ? 'is-active' : ''}" data-mblur="strong">强</button>
+                  </div>
+                </div>
+              ` : ''}
+
+              ${mp.style === 'role' ? `
+                <div class="zheye-mask-subopt">
+                  <span>显示形式</span>
+                  <div class="zheye-seg-group">
+                    <button type="button" class="zheye-seg ${mp.roleVariant !== 'plain' ? 'is-active' : ''}" data-mrole="pill">精致微胶囊</button>
+                    <button type="button" class="zheye-seg ${mp.roleVariant === 'plain' ? 'is-active' : ''}" data-mrole="plain">自然纯文本</button>
+                  </div>
+                </div>
+              ` : ''}
+
+              ${styleMeta.hasColorLegend ? `
+                <label class="zheye-switch-row zheye-mask-legend-opt">
+                  <span>导出时顶部显示 Char / User 区分图例</span>
+                  <input type="checkbox" data-mact="legend" ${mp.showLegend ? 'checked' : ''}>
+                </label>
+              ` : ''}
+
+              <div class="zheye-mask-preview">
+                <div class="zheye-mask-preview-lbl">实时效果预览</div>
+                <div class="zheye-mask-preview-text" id="zheye-mask-preview-line">${previewHtml}</div>
+              </div>
+            </div>
+          ` : ''}
+        `;
+
+        const updatePreviewOnly = () => {
+            const lineEl = box.querySelector('#zheye-mask-preview-line');
+            if (!lineEl) return;
+            const curMp = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+            const sChar = splitWordList(maskDraft.charText)[0] || bookmark.chat?.characterName || '角色名';
+            const sUser = splitWordList(maskDraft.userText)[0] || bookmark.chat?.userName || '你的名字';
+            const sCust = splitWordList(maskDraft.customText)[0] || '';
+            lineEl.innerHTML = `「${renderMaskTokenHtml(sChar, 'char', curMp)}」抬眼看向「${renderMaskTokenHtml(sUser, 'user', curMp)}」${sCust ? `，低声提起了${renderMaskTokenHtml(sCust, 'custom', curMp)}。` : '，轻声唤了一句。'}`;
+        };
+
+        box.querySelector('[data-mact="toggle"]')?.addEventListener('change', (ev) => {
+            const cur = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+            saveSettings({ maskPrefs: { ...cur, enabled: ev.target.checked } });
+            renderMaskBox();
+        });
+
+        box.querySelector('[data-mact="legend"]')?.addEventListener('change', (ev) => {
+            const cur = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+            saveSettings({ maskPrefs: { ...cur, showLegend: ev.target.checked } });
+        });
+
+        box.querySelectorAll('[data-mstyle]').forEach((b) => {
+            b.addEventListener('click', () => {
+                const cur = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+                saveSettings({ maskPrefs: { ...cur, style: b.getAttribute('data-mstyle') } });
+                renderMaskBox();
+            });
+        });
+
+        box.querySelectorAll('[data-mblur]').forEach((b) => {
+            b.addEventListener('click', () => {
+                const cur = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+                saveSettings({ maskPrefs: { ...cur, blurLevel: b.getAttribute('data-mblur') } });
+                renderMaskBox();
+            });
+        });
+
+        box.querySelectorAll('[data-mrole]').forEach((b) => {
+            b.addEventListener('click', () => {
+                const cur = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+                saveSettings({ maskPrefs: { ...cur, roleVariant: b.getAttribute('data-mrole') } });
+                renderMaskBox();
+            });
+        });
+
+        box.querySelectorAll('[data-mfield]').forEach((inp) => {
+            inp.addEventListener('input', (ev) => {
+                const key = inp.getAttribute('data-mfield');
+                maskDraft[key] = ev.target.value;
+                if (key === 'customText') {
+                    const cur = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}) };
+                    saveSettings({ maskPrefs: { ...cur, extraWords: ev.target.value } });
+                }
+                updatePreviewOnly();
+            });
+        });
+    };
+
+    renderMaskBox();
 
     // 绑定事件
     container.querySelectorAll('[data-rmode]').forEach((btn) => {
@@ -828,13 +1010,14 @@ function renderDetailView(container) {
             const kind = expBtn.getAttribute('data-exp');
             const latest = getBookmarkById(bookmark.id) || bookmark;
             try {
+                const maskOptions = getCurrentMaskOptions();
                 if (kind === 'html') {
-                    exportBookmarkHtml(latest);
-                    showToast('已导出独立精装 HTML', 'success');
+                    exportBookmarkHtml(latest, { hideReasoning: modalState.hideReasoning, maskOptions });
+                    showToast(maskOptions.enabled ? '已导出打码版精装 HTML' : '已导出独立精装 HTML', 'success');
                 } else if (kind === 'png') {
-                    showToast('正在生成高清书签长图…');
-                    await exportBookmarkPng(latest, { hideReasoning: modalState.hideReasoning });
-                    showToast('书签长图已生成', 'success');
+                    showToast(maskOptions.enabled ? '正在生成打码版高清长图…' : '正在生成高清书签长图…');
+                    await exportBookmarkPng(latest, { hideReasoning: modalState.hideReasoning, maskOptions });
+                    showToast(maskOptions.enabled ? '打码版书签长图已生成' : '书签长图已生成', 'success');
                 } else if (kind === 'md') {
                     exportBookmarkMarkdown(latest, { hideReasoning: modalState.hideReasoning });
                     showToast('已导出 Markdown', 'success');
@@ -1152,6 +1335,10 @@ function renderSettingsView(container, allBookmarks) {
             <div>当前存储：<strong>${escapeHtml(getBackendLabel())}</strong></div>
             <div>已珍藏：<strong>${allBookmarks.length}</strong> 条记录</div>
           </div>
+          <label class="zheye-switch-row">
+            <span>导出合集 HTML 时自动打码（按当前打码样式）</span>
+            <input type="checkbox" id="zheye-set-mask-bulk" ${s.maskPrefs?.enabled ? 'checked' : ''}>
+          </label>
           <div class="zheye-set-grid">
             <button type="button" class="zheye-btn" data-sact="export-json">导出全量备份 (JSON)</button>
             <button type="button" class="zheye-btn" data-sact="import-json">导入备份合并 (JSON)</button>
@@ -1208,8 +1395,10 @@ function renderSettingsView(container, allBookmarks) {
                 showToast('还没有可导出的收藏哦', 'info');
                 return;
             }
-            exportCollectionHtml(list);
-            showToast(`已导出 ${list.length} 条收藏为精装合集 HTML`, 'success');
+            const useMask = Boolean(container.querySelector('#zheye-set-mask-bulk')?.checked);
+            const curMp = { ...DEFAULT_MASK_PREFS, ...(getSettings().maskPrefs || {}), enabled: useMask };
+            exportCollectionHtml(list, { maskOptions: curMp });
+            showToast(`已导出 ${list.length} 条收藏为${useMask ? '打码版' : '精装'}合集 HTML`, 'success');
         }
     });
 

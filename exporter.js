@@ -1,13 +1,27 @@
 /**
- * 折页 · 多格式导出引擎
- * - 独立精装 HTML：完整保留正则渲染 HTML/CSS、同源 iframe srcdoc、日夜切换、番外上下楼层与配方印章
- * - 高清书签长图 PNG：纯前端 2x Retina 书籍排版长图（全端稳定，iOS/Android 均无跨域画布污染风险）
+ * 折页 · 多格式导出引擎 (支持一键分享打码)
+ * - 独立精装 HTML：保留正则渲染 HTML/CSS、同源 iframe srcdoc、日夜切换、番外上下楼层与一键打码
+ * - 高清书签长图 PNG：2x Retina 书籍排版长图，内置 9 款美观打码（含纯数学光学高斯模糊，全端一致）
  * - Markdown 纯享版：适合阅读器与笔记整理
  * - JSON 备份包：ST / SD / TT 三端无损迁移
  */
 
 import { stripReasoningFromText, upgradeFrontendCodeBlocksInHtml, buildAutoResizeSrcdoc } from './capture.js';
-import { MODULE_NAME, getSettings } from './storage.js';
+import { MODULE_NAME, getSettings, getSTContext } from './storage.js';
+import {
+    DEFAULT_MASK_PREFS,
+    collectAutoMaskTargets,
+    compileMaskRules,
+    maskPlainTextToHtml,
+    maskHtmlFragment,
+    maskIframeSrcdoc,
+    buildMaskLegendHtml,
+    getMaskCssRules,
+    getStyleMeta,
+    wrapMaskedCanvasText,
+    drawMaskedCanvasLine,
+    drawMaskLegendCanvas,
+} from './masking.js';
 
 function escapeHtml(str) {
     return String(str || '')
@@ -50,9 +64,27 @@ export function triggerDownload(blob, filename) {
     }, 2500);
 }
 
+function resolveMaskForBookmark(bookmark, maskOptions = null) {
+    const merged = {
+        ...DEFAULT_MASK_PREFS,
+        ...(maskOptions || {}),
+    };
+    if (!merged.enabled) {
+        return { config: merged, compiled: { active: false, regex: null, roleByLower: new Map(), entries: [] } };
+    }
+
+    const auto = collectAutoMaskTargets(bookmark, getSTContext());
+    const charNames = merged.charNames !== undefined ? merged.charNames : auto.charNames;
+    const userNames = merged.userNames !== undefined ? merged.userNames : auto.userNames;
+    const customWords = merged.customWords !== undefined ? merged.customWords : merged.extraWords;
+
+    const compiled = compileMaskRules({ charNames, userNames, customWords });
+    return { config: merged, compiled };
+}
+
 // ==================== 1. 独立精装 HTML 导出 ====================
 
-function renderEntryHtmlForExport(entry, idx, hideReasoning) {
+function renderEntryHtmlForExport(entry, idx, hideReasoning, compiled, maskConfig, isDark) {
     const roleLabel = entry.isUser ? 'USER' : 'CHAR';
     const rollTag = !entry.isUser && (entry.swipeTotal > 1 || entry.swipeId > 0)
         ? ` · Roll ${entry.swipeId + 1}`
@@ -60,13 +92,15 @@ function renderEntryHtmlForExport(entry, idx, hideReasoning) {
 
     const rawBodyHtml = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
     const upgraded = upgradeFrontendCodeBlocksInHtml(rawBodyHtml, entry.iframes || []);
-    let bodyHtml = upgraded.html;
+    let bodyHtml = compiled.active ? maskHtmlFragment(upgraded.html, compiled, maskConfig) : upgraded.html;
 
-    // 将前端代码块与 iframe 占位槽还原为自适应高度的 sandboxed iframe
     if (upgraded.iframes.length > 0) {
         upgraded.iframes.forEach((fr, fIdx) => {
             const token = `exp_${idx}_${entry.mesId}_${fIdx}`;
-            const enhancedDoc = buildAutoResizeSrcdoc(fr.srcdoc || '', token);
+            const maskedDoc = compiled.active
+                ? maskIframeSrcdoc(fr.srcdoc || '', compiled, maskConfig, isDark)
+                : (fr.srcdoc || '');
+            const enhancedDoc = buildAutoResizeSrcdoc(maskedDoc, token);
             const initH = fr.height > 30 ? fr.height : 84;
             const iframeTag = `<iframe class="zy-exp-iframe" data-zy-token="${token}" sandbox="allow-scripts allow-same-origin allow-popups allow-forms" scrolling="no" style="height:${initH}px" srcdoc="${escapeHtml(enhancedDoc)}"></iframe>`;
             bodyHtml = bodyHtml.replace(
@@ -77,18 +111,21 @@ function renderEntryHtmlForExport(entry, idx, hideReasoning) {
     }
 
     const scopedId = `zy-scope-${idx}-${entry.mesId}`;
-    const styleBlock = entry.extractedStyles
-        ? `<style>${entry.extractedStyles}</style>`
-        : '';
+    const styleBlock = entry.extractedStyles ? `<style>${entry.extractedStyles}</style>` : '';
+
+    const speakerHtml = maskPlainTextToHtml(entry.name || roleLabel, compiled, maskConfig);
+    const reasoningText = compiled.active
+        ? maskPlainTextToHtml(entry.reasoning || '', compiled, maskConfig).replace(/\n/g, '<br>')
+        : escapeHtml(entry.reasoning || '').replace(/\n/g, '<br>');
 
     const reasoningBlock = entry.reasoning && !hideReasoning
-        ? `<details class="zy-exp-reason"><summary>思维链记录</summary><div class="zy-exp-reason-body">${escapeHtml(entry.reasoning).replace(/\n/g, '<br>')}</div></details>`
+        ? `<details class="zy-exp-reason"><summary>思维链记录</summary><div class="zy-exp-reason-body">${reasoningText}</div></details>`
         : '';
 
     return `
     <article class="zy-exp-entry ${entry.isUser ? 'is-user' : 'is-char'}" id="${scopedId}">
       <div class="zy-exp-entry-head">
-        <span class="zy-exp-speaker">${escapeHtml(entry.name || roleLabel)}</span>
+        <span class="zy-exp-speaker">${speakerHtml}</span>
         <span class="zy-exp-floor">#${entry.mesId}${escapeHtml(rollTag)}</span>
       </div>
       ${reasoningBlock}
@@ -96,7 +133,8 @@ function renderEntryHtmlForExport(entry, idx, hideReasoning) {
     </article>`;
 }
 
-function buildBookmarkArticleHtml(bookmark, hideReasoning) {
+function buildBookmarkArticleHtml(bookmark, hideReasoning, maskOptions, isDark) {
+    const { config: maskConfig, compiled } = resolveMaskForBookmark(bookmark, maskOptions);
     const entries = Array.isArray(bookmark.entries) && bookmark.entries.length > 0
         ? bookmark.entries
         : [bookmark.primary];
@@ -117,33 +155,47 @@ function buildBookmarkArticleHtml(bookmark, hideReasoning) {
         }
     }
 
+    const kickerNameHtml = maskPlainTextToHtml(bookmark.chat?.characterName || '角色', compiled, maskConfig);
+    const titleHtml = bookmark.title ? maskPlainTextToHtml(bookmark.title, compiled, maskConfig) : '';
+    const noteHtml = recipe.note ? maskPlainTextToHtml(recipe.note, compiled, maskConfig).replace(/\n/g, '<br>') : '';
+    const legendHtml = buildMaskLegendHtml(compiled, maskConfig);
+
     return `
     <section class="zy-exp-card">
       <header class="zy-exp-header">
-        <div class="zy-exp-kicker">${escapeHtml(bookmark.chat?.characterName || '角色')} · ${kindLabel}</div>
-        ${bookmark.title ? `<h2 class="zy-exp-title">${escapeHtml(bookmark.title)}</h2>` : ''}
+        <div class="zy-exp-kicker">${kickerNameHtml} · ${kindLabel}</div>
+        ${titleHtml ? `<h2 class="zy-exp-title">${titleHtml}</h2>` : ''}
         <div class="zy-exp-sub">
           <span>#${bookmark.primary?.mesId ?? 0} · Roll ${(bookmark.primary?.swipeId ?? 0) + 1}</span>
           <span>收藏于 ${escapeHtml(formatDate(bookmark.createdAt))}</span>
         </div>
       </header>
+      ${legendHtml}
       <div class="zy-exp-entries">
-        ${entries.map((entry, i) => renderEntryHtmlForExport(entry, i, hideReasoning)).join('\n')}
+        ${entries.map((entry, i) => renderEntryHtmlForExport(entry, i, hideReasoning, compiled, maskConfig, isDark)).join('\n')}
       </div>
-      ${(pills.length || recipe.note) ? `
+      ${(pills.length || noteHtml) ? `
       <footer class="zy-exp-footer">
-        ${recipe.note ? `<div class="zy-exp-note">${escapeHtml(recipe.note).replace(/\n/g, '<br>')}</div>` : ''}
+        ${noteHtml ? `<div class="zy-exp-note">${noteHtml}</div>` : ''}
         ${pills.length ? `<div class="zy-exp-pills">${pills.join('')}</div>` : ''}
       </footer>` : ''}
     </section>`;
 }
 
-export function buildStandaloneHtml(bookmarks, { title = '折页 · 聊天摘录', theme = 'paper', hideReasoning = true } = {}) {
+export function buildStandaloneHtml(bookmarks, {
+    title = '折页 · 聊天摘录',
+    theme = 'paper',
+    hideReasoning = true,
+    maskOptions = null,
+} = {}) {
+    const isDark = theme === 'ink';
     const list = Array.isArray(bookmarks) ? bookmarks : [bookmarks];
-    const body = list.map((b) => buildBookmarkArticleHtml(b, hideReasoning)).join('\n');
+    const body = list.map((b) => buildBookmarkArticleHtml(b, hideReasoning, maskOptions, isDark)).join('\n');
+    const lightMaskCss = getMaskCssRules(false);
+    const darkMaskCss = getMaskCssRules(true, 'html[data-theme="ink"]');
 
     return `<!doctype html>
-<html lang="zh-CN" data-theme="${theme === 'ink' ? 'ink' : 'paper'}">
+<html lang="zh-CN" data-theme="${isDark ? 'ink' : 'paper'}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -314,6 +366,8 @@ export function buildStandaloneHtml(bookmarks, { title = '折页 · 聊天摘录
     padding: 3px 10px;
   }
   .zy-pill.is-tag { color: var(--accent); }
+  ${lightMaskCss}
+  ${darkMaskCss}
   @media (max-width: 600px) {
     .zy-exp-card { padding: 18px 15px; }
   }
@@ -341,60 +395,46 @@ export function buildStandaloneHtml(bookmarks, { title = '折页 · 聊天摘录
 </html>`;
 }
 
-export function exportBookmarkHtml(bookmark) {
+export function exportBookmarkHtml(bookmark, { hideReasoning = null, maskOptions = null } = {}) {
     const settings = getSettings();
-    const title = bookmark.title || `${bookmark.chat?.characterName || '收藏'}_楼层${bookmark.primary?.mesId ?? 0}_Roll${(bookmark.primary?.swipeId ?? 0) + 1}`;
+    const isMasked = Boolean(maskOptions?.enabled);
+    const fileLabel = isMasked
+        ? `折页分享_楼层${bookmark.primary?.mesId ?? 0}_Roll${(bookmark.primary?.swipeId ?? 0) + 1}`
+        : (bookmark.title || `${bookmark.chat?.characterName || '收藏'}_楼层${bookmark.primary?.mesId ?? 0}_Roll${(bookmark.primary?.swipeId ?? 0) + 1}`);
+    const docTitle = isMasked ? '折页 · 聊天摘录' : fileLabel;
+
     const html = buildStandaloneHtml([bookmark], {
-        title,
+        title: docTitle,
         theme: settings.theme,
-        hideReasoning: settings.hideReasoningDefault,
+        hideReasoning: hideReasoning === null ? settings.hideReasoningDefault : hideReasoning,
+        maskOptions,
     });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    triggerDownload(blob, `${safeFilename(title)}.html`);
+    triggerDownload(blob, `${safeFilename(fileLabel)}.html`);
 }
 
-export function exportCollectionHtml(bookmarks) {
+export function exportCollectionHtml(bookmarks, { maskOptions = null } = {}) {
     const settings = getSettings();
+    const suffix = maskOptions?.enabled ? '_已打码' : '';
     const html = buildStandaloneHtml(bookmarks, {
         title: `折页合集_${bookmarks.length}条`,
         theme: settings.theme,
         hideReasoning: settings.hideReasoningDefault,
+        maskOptions,
     });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    triggerDownload(blob, `折页合集_${new Date().toISOString().slice(0, 10)}.html`);
+    triggerDownload(blob, `折页合集${suffix}_${new Date().toISOString().slice(0, 10)}.html`);
 }
 
-// ==================== 2. 高清书签长图 PNG 导出 ====================
-
-function wrapCanvasText(ctx, text, maxWidth) {
-    const lines = [];
-    const rawParas = String(text || '').split(/\r?\n/);
-    for (const para of rawParas) {
-        if (!para.trim()) {
-            lines.push('');
-            continue;
-        }
-        let current = '';
-        for (const ch of para) {
-            const test = current + ch;
-            if (ctx.measureText(test).width > maxWidth && current.length > 0) {
-                lines.push(current);
-                current = ch;
-            } else {
-                current = test;
-            }
-        }
-        if (current) lines.push(current);
-    }
-    return lines;
-}
+// ==================== 2. 高清书签长图 PNG 导出（含 9 款一键打码） ====================
 
 function htmlToCleanCardText(entry, hideReasoning) {
     let raw = entry.rawText || '';
     if (hideReasoning) raw = stripReasoningFromText(raw);
-    // 尽量保留换行结构并清理 HTML 标签
+    raw = raw.replace(/```(?:html)?\s*[\s\S]*?(?:<!doctype\s+html|<html|<style)[\s\S]*?```/gi, '');
     const cleaned = raw
         .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
         .replace(/<br\s*\/?>/gi, '\n')
         .replace(/<\/(p|div|li|blockquote|h[1-6]|tr)>/gi, '\n')
         .replace(/<[^>]+>/g, '')
@@ -408,9 +448,11 @@ function htmlToCleanCardText(entry, hideReasoning) {
     return cleaned;
 }
 
-export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {}) {
+export async function exportBookmarkPng(bookmark, { hideReasoning = true, maskOptions = null } = {}) {
     const settings = getSettings();
     const isDark = settings.theme === 'ink';
+    const { config: maskConfig, compiled } = resolveMaskForBookmark(bookmark, maskOptions);
+
     const palette = isDark
         ? {
             bg: '#151619',
@@ -453,16 +495,26 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
     const blocks = [];
     let y = outerPad + cardPadY;
 
-    // 眉栏
     const kindLabel = bookmark.kind === 'pair' ? '番外双层' : bookmark.kind === 'range' ? `连续切片 · ${entries.length}层` : '单层摘录';
-    blocks.push({ type: 'kicker', y, text: `${bookmark.chat?.characterName || '角色'}  ·  ${kindLabel}` });
-    y += 28;
+    const kickerText = `${bookmark.chat?.characterName || '角色'}  ·  ${kindLabel}`;
+    const kickerLines = wrapMaskedCanvasText(mctx, kickerText, contentW, compiled, {
+        font: `600 13px ${sansFont}`,
+        sansFont,
+        fontSize: 13,
+        maskConfig,
+    });
+    blocks.push({ type: 'kicker', y, lines: kickerLines });
+    y += Math.max(1, kickerLines.length) * 22 + 8;
 
     if (bookmark.title) {
-        mctx.font = `600 24px ${serifFont}`;
-        const titleLines = wrapCanvasText(mctx, bookmark.title, contentW);
+        const titleLines = wrapMaskedCanvasText(mctx, bookmark.title, contentW, compiled, {
+            font: `600 24px ${serifFont}`,
+            sansFont,
+            fontSize: 24,
+            maskConfig,
+        });
         blocks.push({ type: 'title', y, lines: titleLines });
-        y += titleLines.length * 34 + 8;
+        y += titleLines.length * 36 + 8;
     }
 
     blocks.push({
@@ -473,33 +525,53 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
     y += 28;
 
     blocks.push({ type: 'divider', y });
-    y += 24;
+    y += 20;
 
-    // 各楼层正文
+    const styleMeta = getStyleMeta(maskConfig.style);
+    if (compiled.active && maskConfig.showLegend && styleMeta.hasColorLegend) {
+        blocks.push({ type: 'legend', y });
+        y += 50;
+    } else {
+        y += 4;
+    }
+
     for (const entry of entries) {
         const text = htmlToCleanCardText(entry, hideReasoning);
         const rollSuffix = !entry.isUser && (entry.swipeTotal > 1 || entry.swipeId > 0)
             ? ` · Roll ${entry.swipeId + 1}`
             : '';
-        const speakerLine = `${entry.name || (entry.isUser ? '你' : '角色')}  #${entry.mesId}${rollSuffix}`;
+        const speakerRaw = `${entry.name || (entry.isUser ? '你' : '角色')}  #${entry.mesId}${rollSuffix}`;
+        const speakerLines = wrapMaskedCanvasText(mctx, speakerRaw, contentW - 36, compiled, {
+            font: `600 13px ${sansFont}`,
+            sansFont,
+            fontSize: 13,
+            maskConfig,
+        });
 
         if (entry.isUser) {
-            mctx.font = `400 17px ${serifFont}`;
-            const uLines = wrapCanvasText(mctx, text, contentW - 36);
-            const boxH = 16 + 22 + 10 + uLines.length * 29 + 16;
-            blocks.push({ type: 'userBox', y, h: boxH, speaker: speakerLine, lines: uLines });
+            const uLines = wrapMaskedCanvasText(mctx, text, contentW - 36, compiled, {
+                font: `400 17px ${serifFont}`,
+                sansFont,
+                fontSize: 17,
+                maskConfig,
+            });
+            const boxH = 16 + 22 + 10 + Math.max(1, uLines.length) * 30 + 16;
+            blocks.push({ type: 'userBox', y, h: boxH, speakerLines, lines: uLines });
             y += boxH + 22;
         } else {
-            blocks.push({ type: 'speaker', y, text: speakerLine });
+            blocks.push({ type: 'speaker', y, lines: speakerLines });
             y += 26;
-            mctx.font = `400 18px ${serifFont}`;
-            const cLines = wrapCanvasText(mctx, text, contentW);
+            const cLines = wrapMaskedCanvasText(mctx, text, contentW, compiled, {
+                font: `400 18px ${serifFont}`,
+                sansFont,
+                fontSize: 18,
+                maskConfig,
+            });
             blocks.push({ type: 'prose', y, lines: cLines });
-            y += cLines.length * 32 + 24;
+            y += Math.max(1, cLines.length) * 33 + 24;
         }
     }
 
-    // 创作配方页脚
     const recipe = bookmark.recipe || {};
     const metaLines = [];
     if (recipe.model) metaLines.push(`模型：${recipe.model}`);
@@ -514,24 +586,33 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
     }
 
     if (recipe.note) {
-        mctx.font = `400 15px ${sansFont}`;
-        const nLines = wrapCanvasText(mctx, `批注：${recipe.note}`, contentW - 28);
-        const nH = nLines.length * 24 + 22;
+        const nLines = wrapMaskedCanvasText(mctx, `批注：${recipe.note}`, contentW - 28, compiled, {
+            font: `400 15px ${sansFont}`,
+            sansFont,
+            fontSize: 15,
+            maskConfig,
+        });
+        const nH = Math.max(1, nLines.length) * 25 + 22;
         blocks.push({ type: 'noteBox', y, h: nH, lines: nLines });
         y += nH + 14;
     }
 
     if (metaLines.length > 0) {
-        mctx.font = `400 14px ${sansFont}`;
         const wrappedMeta = [];
         for (const ml of metaLines) {
-            wrappedMeta.push(...wrapCanvasText(mctx, ml, contentW));
+            wrappedMeta.push(
+                ...wrapMaskedCanvasText(mctx, ml, contentW, compiled, {
+                    font: `400 14px ${sansFont}`,
+                    sansFont,
+                    fontSize: 14,
+                    maskConfig,
+                }),
+            );
         }
         blocks.push({ type: 'meta', y, lines: wrappedMeta });
-        y += wrappedMeta.length * 23 + 12;
+        y += wrappedMeta.length * 24 + 12;
     }
 
-    // 底部落款
     y += 8;
     blocks.push({ type: 'brand', y, text: '折页 · ZHEYE BOOKMARKS' });
     y += 24;
@@ -544,11 +625,9 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
     const ctx = canvas.getContext('2d');
     ctx.scale(dpr, dpr);
 
-    // 外背景
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, width, totalHeight);
 
-    // 主书页卡片
     const cardH = totalHeight - outerPad * 2;
     roundRectPath(ctx, outerPad, outerPad, cardW, cardH, 18);
     ctx.fillStyle = palette.card;
@@ -557,7 +636,6 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // 顶部细书签丝带线
     ctx.fillStyle = palette.accent;
     roundRectPath(ctx, outerPad + cardPadX, outerPad, 44, 4, 2);
     ctx.fill();
@@ -566,14 +644,31 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
 
     for (const blk of blocks) {
         if (blk.y > totalHeight - 20) break;
+
         if (blk.type === 'kicker') {
-            ctx.font = `600 13px ${sansFont}`;
-            ctx.fillStyle = palette.accent;
-            ctx.fillText(blk.text, startX, blk.y + 13);
+            blk.lines.forEach((segs, i) => {
+                drawMaskedCanvasLine(ctx, segs, startX, blk.y + 14 + i * 22, {
+                    font: `600 13px ${sansFont}`,
+                    sansFont,
+                    fontSize: 13,
+                    textColor: palette.accent,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
+            });
         } else if (blk.type === 'title') {
-            ctx.font = `600 24px ${serifFont}`;
-            ctx.fillStyle = palette.text;
-            blk.lines.forEach((line, i) => ctx.fillText(line, startX, blk.y + 22 + i * 34));
+            blk.lines.forEach((segs, i) => {
+                drawMaskedCanvasLine(ctx, segs, startX, blk.y + 24 + i * 36, {
+                    font: `600 24px ${serifFont}`,
+                    sansFont,
+                    fontSize: 24,
+                    textColor: palette.text,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
+            });
         } else if (blk.type === 'sub') {
             ctx.font = `400 13px ui-monospace, SFMono-Regular, Menlo, monospace`;
             ctx.fillStyle = palette.muted;
@@ -585,6 +680,13 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
             ctx.moveTo(startX, blk.y);
             ctx.lineTo(startX + contentW, blk.y);
             ctx.stroke();
+        } else if (blk.type === 'legend') {
+            drawMaskLegendCanvas(ctx, startX, blk.y, contentW, compiled, {
+                sansFont,
+                isDark,
+                dpr,
+                maskConfig,
+            });
         } else if (blk.type === 'userBox') {
             roundRectPath(ctx, startX, blk.y, contentW, blk.h, 12);
             ctx.fillStyle = palette.userBg;
@@ -592,34 +694,84 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
             ctx.fillStyle = palette.accent;
             ctx.fillRect(startX, blk.y + 10, 3, blk.h - 20);
 
-            ctx.font = `600 13px ${sansFont}`;
-            ctx.fillStyle = palette.muted;
-            ctx.fillText(blk.speaker, startX + 18, blk.y + 28);
+            if (blk.speakerLines[0]) {
+                drawMaskedCanvasLine(ctx, blk.speakerLines[0], startX + 18, blk.y + 28, {
+                    font: `600 13px ${sansFont}`,
+                    sansFont,
+                    fontSize: 13,
+                    textColor: palette.muted,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
+            }
 
-            ctx.font = `400 17px ${serifFont}`;
-            ctx.fillStyle = palette.text;
-            blk.lines.forEach((line, i) => ctx.fillText(line, startX + 18, blk.y + 56 + i * 29));
+            blk.lines.forEach((segs, i) => {
+                if (!segs.length) return;
+                drawMaskedCanvasLine(ctx, segs, startX + 18, blk.y + 56 + i * 30, {
+                    font: `400 17px ${serifFont}`,
+                    sansFont,
+                    fontSize: 17,
+                    textColor: palette.text,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
+            });
         } else if (blk.type === 'speaker') {
-            ctx.font = `600 13px ${sansFont}`;
-            ctx.fillStyle = palette.muted;
-            ctx.fillText(blk.text, startX, blk.y + 13);
+            if (blk.lines[0]) {
+                drawMaskedCanvasLine(ctx, blk.lines[0], startX, blk.y + 14, {
+                    font: `600 13px ${sansFont}`,
+                    sansFont,
+                    fontSize: 13,
+                    textColor: palette.muted,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
+            }
         } else if (blk.type === 'prose') {
-            ctx.font = `400 18px ${serifFont}`;
-            ctx.fillStyle = palette.text;
-            blk.lines.forEach((line, i) => {
-                if (line) ctx.fillText(line, startX, blk.y + 18 + i * 32);
+            blk.lines.forEach((segs, i) => {
+                if (!segs.length) return;
+                drawMaskedCanvasLine(ctx, segs, startX, blk.y + 19 + i * 33, {
+                    font: `400 18px ${serifFont}`,
+                    sansFont,
+                    fontSize: 18,
+                    textColor: palette.text,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
             });
         } else if (blk.type === 'noteBox') {
             roundRectPath(ctx, startX, blk.y, contentW, blk.h, 10);
             ctx.fillStyle = palette.pillBg;
             ctx.fill();
-            ctx.font = `400 15px ${sansFont}`;
-            ctx.fillStyle = palette.text;
-            blk.lines.forEach((line, i) => ctx.fillText(line, startX + 14, blk.y + 24 + i * 24));
+            blk.lines.forEach((segs, i) => {
+                if (!segs.length) return;
+                drawMaskedCanvasLine(ctx, segs, startX + 14, blk.y + 25 + i * 25, {
+                    font: `400 15px ${sansFont}`,
+                    sansFont,
+                    fontSize: 15,
+                    textColor: palette.text,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
+            });
         } else if (blk.type === 'meta') {
-            ctx.font = `400 14px ${sansFont}`;
-            ctx.fillStyle = palette.muted;
-            blk.lines.forEach((line, i) => ctx.fillText(line, startX, blk.y + 15 + i * 23));
+            blk.lines.forEach((segs, i) => {
+                if (!segs.length) return;
+                drawMaskedCanvasLine(ctx, segs, startX, blk.y + 15 + i * 24, {
+                    font: `400 14px ${sansFont}`,
+                    sansFont,
+                    fontSize: 14,
+                    textColor: palette.muted,
+                    isDark,
+                    dpr,
+                    maskConfig,
+                });
+            });
         } else if (blk.type === 'brand') {
             ctx.font = `500 11px ${sansFont}`;
             ctx.fillStyle = palette.muted;
@@ -629,7 +781,10 @@ export async function exportBookmarkPng(bookmark, { hideReasoning = true } = {})
 
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('图片生成失败');
-    const name = bookmark.title || `${bookmark.chat?.characterName || '折页'}_${bookmark.primary?.mesId ?? 0}_R${(bookmark.primary?.swipeId ?? 0) + 1}`;
+    const isMasked = Boolean(maskConfig.enabled);
+    const name = isMasked
+        ? `折页分享_${bookmark.primary?.mesId ?? 0}_R${(bookmark.primary?.swipeId ?? 0) + 1}`
+        : (bookmark.title || `${bookmark.chat?.characterName || '折页'}_${bookmark.primary?.mesId ?? 0}_R${(bookmark.primary?.swipeId ?? 0) + 1}`);
     triggerDownload(blob, `${safeFilename(name)}.png`);
 }
 

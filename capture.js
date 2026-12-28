@@ -1,13 +1,17 @@
 /**
  * 折页 · 楼层与正则渲染捕获引擎
  * 支持单层、番外双层(User+Char)、多楼层切片、同楼层多 Roll 独立快照、
- * 正则 HTML/CSS、酒馆助手(JS-Slash-Runner)/小白盒前端代码块自动还原为沙盒 iframe，
+ * 正则 HTML/CSS、酒馆助手(JS-Slash-Runner)/小白盒前端代码块自动还原与智能去重，
  * 以及模型与预设自动探测。
  */
 
 import { getSTContext } from './storage.js';
 
 const JSR_TOGGLE_TEXT_RE = /^(?:[▶▼▸▾►▽△▲•·\s]*)?(?:显示|隐藏|展开|收起)?(?:前端)?代码块(?:\s*\(.*\))?$|^(?:show|hide)\s+(?:frontend\s+)?code(?:\s+block)?$/i;
+
+const GENERIC_HTML_IDS = new Set([
+    'app', 'root', 'main', 'container', 'content', 'wrapper', 'box', 'card', 'header', 'footer', 'body', 'page',
+]);
 
 export function makeFingerprint(text) {
     const normalized = String(text || '')
@@ -58,7 +62,7 @@ function isJsrChromeElement(el) {
     if (tag === 'pre' || tag === 'code' || tag === 'iframe') return false;
 
     const cls = typeof el.className === 'string' ? el.className : '';
-    if (/\b(?:TH-collapse-code-block-button|TH-render-btn|th-collapse-code-block)\b/i.test(cls)) {
+    if (/\b(?:TH-collapse-code-block-button|TH-render-btn|th-collapse-code-block|xb-collapse-btn)\b/i.test(cls)) {
         return true;
     }
 
@@ -71,14 +75,132 @@ function isJsrChromeElement(el) {
     return false;
 }
 
-function normalizeCodeSignature(str) {
-    return String(str || '').replace(/\s+/g, '').slice(0, 160);
+/**
+ * 提取前端文档的多维内容指纹（剥离 <!doctype>/<head> 通用样板，避免不同卡片误判，同时精准识别同一张卡的源码版与 JSR/小白盒已运行版）
+ */
+function extractFrontendFingerprint(rawDoc) {
+    const src = String(rawDoc || '');
+
+    // 1. 提取 <style> 中的 CSS 类名选择器
+    const cssClasses = new Set();
+    const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+    let sm;
+    let cssRaw = '';
+    while ((sm = styleRe.exec(src)) !== null) {
+        cssRaw += '\n' + (sm[1] || '');
+        const clsMatches = (sm[1] || '').match(/\.([a-zA-Z_-][a-zA-Z0-9_-]{3,})/g) || [];
+        for (const c of clsMatches) {
+            const lower = c.toLowerCase();
+            if (!lower.startsWith('.zy-')) cssClasses.add(lower);
+        }
+    }
+    const normCss = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, '').toLowerCase();
+
+    // 2. 提取非通用元素 id
+    const ids = new Set();
+    const idRe = /\bid\s*=\s*["']([^"']{4,64})["']/gi;
+    let im;
+    while ((im = idRe.exec(src)) !== null) {
+        const idVal = im[1].trim().toLowerCase();
+        if (idVal && !GENERIC_HTML_IDS.has(idVal) && !idVal.startsWith('zy-')) {
+            ids.add(idVal);
+        }
+    }
+
+    // 3. 提取 body 内的可读纯文本（去除 <head>/<style>/<script> 与标签）
+    const bodyMatch = src.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+    const bodySlice = bodyMatch
+        ? bodyMatch[1]
+        : src.replace(/<head\b[^>]*>[\s\S]*?<\/head>/i, '');
+
+    const visibleText = bodySlice
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, '')
+        .toLowerCase();
+
+    const normBodyHtml = bodySlice
+        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+        .replace(/\s+/g, '')
+        .toLowerCase();
+
+    return { cssClasses, normCss, ids, visibleText, normBodyHtml };
+}
+
+function setOverlapRatio(setA, setB) {
+    if (!setA.size || !setB.size) return 0;
+    let common = 0;
+    for (const item of setA) {
+        if (setB.has(item)) common++;
+    }
+    const denom = Math.min(setA.size, setB.size);
+    return denom > 0 ? common / denom : 0;
+}
+
+function setCommonCount(setA, setB) {
+    let common = 0;
+    for (const item of setA) {
+        if (setB.has(item)) common++;
+    }
+    return common;
+}
+
+export function areFrontendDocsDuplicate(docA, docB) {
+    if (!docA || !docB) return false;
+    const fpA = typeof docA === 'string' ? extractFrontendFingerprint(docA) : docA;
+    const fpB = typeof docB === 'string' ? extractFrontendFingerprint(docB) : docB;
+
+    // 1. 去除 head/style/script 后正文 HTML 完全相同
+    if (fpA.normBodyHtml.length >= 24 && fpA.normBodyHtml === fpB.normBodyHtml) {
+        return true;
+    }
+
+    // 2. 可见文本高度一致或一方完整包含另一方（例如原始 <pre> 里的 [TIME | 22:18 Tue.] 数据块原样留在已渲染的 outerHTML 里）
+    if (fpA.visibleText.length >= 12 && fpB.visibleText.length >= 12) {
+        if (fpA.visibleText === fpB.visibleText) return true;
+        const shorter = fpA.visibleText.length <= fpB.visibleText.length ? fpA.visibleText : fpB.visibleText;
+        const longer = fpA.visibleText.length > fpB.visibleText.length ? fpA.visibleText : fpB.visibleText;
+        if (shorter.length >= 16 && longer.includes(shorter)) {
+            return true;
+        }
+    }
+
+    // 3. 共享专属元素 ID + 样式重叠（或共享 >=2 个专属 ID）
+    const sharedIds = setCommonCount(fpA.ids, fpB.ids);
+    const cssOverlap = setOverlapRatio(fpA.cssClasses, fpB.cssClasses);
+    if (sharedIds >= 2) return true;
+    if (sharedIds >= 1 && cssOverlap >= 0.45) return true;
+
+    // 4. CSS 规则块高度重合（例如同一份状态栏模板：raw <pre> 与运行后 outerHTML 的 <style> 几乎一致）
+    if (fpA.normCss.length >= 60 && fpB.normCss.length >= 60) {
+        if (fpA.normCss === fpB.normCss) return true;
+        const shortCss = fpA.normCss.length <= fpB.normCss.length ? fpA.normCss : fpB.normCss;
+        const longCss = fpA.normCss.length > fpB.normCss.length ? fpA.normCss : fpB.normCss;
+        if (shortCss.length >= 80 && longCss.includes(shortCss.slice(0, Math.min(shortCss.length, 220)))) {
+            // 若两者都有明显且完全不同的可见文本（如两个不同数据块套用同套皮肤），则不算重复
+            if (fpA.visibleText.length >= 12 && fpB.visibleText.length >= 12) {
+                const sh = fpA.visibleText.length <= fpB.visibleText.length ? fpA.visibleText : fpB.visibleText;
+                const lg = fpA.visibleText.length > fpB.visibleText.length ? fpA.visibleText : fpB.visibleText;
+                if (lg.includes(sh.slice(0, Math.min(sh.length, 24))) || sharedIds >= 1) {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 /**
  * 渲染/导出通用升级器：
- * 清理酒馆助手/小白盒残留的“显示前端代码块”按钮，并将前端 HTML <pre><code> 自动还原为 iframe 占位槽。
- * 既用于收藏时捕获，也自动兼容之前已经收藏过的旧记录（无需重新收藏）。
+ * 1. 清理酒馆助手/小白盒残留的“显示前端代码块”按钮；
+ * 2. 将前端 HTML <pre><code> 自动还原为 iframe 占位槽；
+ * 3. 智能去重：如果旧收藏或捕获结果里同时存在已渲染 iframe 槽位和原始 <pre> 源码块，自动合并为唯一一个干净渲染框（绝不渲染两次）。
  */
 export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = [], preHeightHints = []) {
     const tpl = document.createElement('template');
@@ -87,7 +209,7 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
     const iframes = Array.isArray(existingIframes)
         ? existingIframes.map((item) => ({ ...item }))
         : [];
-    const existingSigs = new Set(iframes.map((fr) => normalizeCodeSignature(fr?.srcdoc)));
+    const iframeFps = iframes.map((fr) => extractFrontendFingerprint(fr?.srcdoc || ''));
 
     // 1. 标记“显示前端代码块”等酒馆助手/小白盒切换按钮
     let foundAnyJsrChrome = false;
@@ -99,7 +221,31 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
         }
     }
 
-    // 2. 将所有前端 HTML <pre> 替换为 iframe 槽位
+    const removePreOrWrapper = (pre) => {
+        const parentDetails = pre.closest('details');
+        if (parentDetails && parentDetails.querySelectorAll('pre').length === 1) {
+            const summary = parentDetails.querySelector('summary');
+            if (summary && JSR_TOGGLE_TEXT_RE.test((summary.textContent || '').trim())) {
+                parentDetails.remove();
+                return;
+            }
+        }
+        pre.remove();
+    };
+
+    const replacePreOrWrapper = (pre, slot) => {
+        const parentDetails = pre.closest('details');
+        if (parentDetails && parentDetails.querySelectorAll('pre').length === 1) {
+            const summary = parentDetails.querySelector('summary');
+            if (summary && JSR_TOGGLE_TEXT_RE.test((summary.textContent || '').trim())) {
+                parentDetails.replaceWith(slot);
+                return;
+            }
+        }
+        pre.replaceWith(slot);
+    };
+
+    // 2. 将所有前端 HTML <pre> 与已有 iframe 槽位比对并升级
     const preList = Array.from(tpl.content.querySelectorAll('pre'));
     let preHintIdx = 0;
     for (const pre of preList) {
@@ -116,48 +262,72 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
             continue;
         }
 
-        const sig = normalizeCodeSignature(trimmed);
+        const preFp = extractFrontendFingerprint(trimmed);
         const hintHeight = Number(preHeightHints[preHintIdx++] || 0);
 
-        // 若已经存在同内容的 iframe 槽位，直接移除多余的 <pre> 源码块避免重复渲染
-        if (existingSigs.has(sig)) {
-            const parentDetails = pre.closest('details');
-            if (parentDetails && parentDetails.querySelectorAll('pre').length === 1) {
-                const summary = parentDetails.querySelector('summary');
-                if (summary && JSR_TOGGLE_TEXT_RE.test((summary.textContent || '').trim())) {
-                    parentDetails.remove();
-                    continue;
-                }
+        // 检查是否与已存在的 iframe 槽位属于同一张前端卡片
+        let matchedIdx = -1;
+        for (let k = 0; k < iframes.length; k++) {
+            if (iframes[k]?.srcdoc && areFrontendDocsDuplicate(iframeFps[k], preFp)) {
+                matchedIdx = k;
+                break;
             }
-            pre.remove();
+        }
+
+        if (matchedIdx >= 0) {
+            // 优先用干净无污染的原始 <pre> 源码替换旧的 outerHTML，同时保留旧的实测高度
+            iframes[matchedIdx] = {
+                srcdoc: trimmed,
+                height: iframes[matchedIdx].height > 30 ? iframes[matchedIdx].height : (hintHeight > 30 ? hintHeight : 0),
+            };
+            iframeFps[matchedIdx] = preFp;
+
+            const existingSlot = tpl.content.querySelector(`.zheye-iframe-slot[data-iframe-idx="${matchedIdx}"]`);
+            if (existingSlot) {
+                // 已有槽位在 DOM 中，直接删除冗余的 <pre>，避免同一内容渲染两次
+                removePreOrWrapper(pre);
+            } else {
+                const slot = document.createElement('div');
+                slot.className = 'zheye-iframe-slot';
+                slot.setAttribute('data-iframe-idx', String(matchedIdx));
+                replacePreOrWrapper(pre, slot);
+            }
             continue;
         }
 
-        existingSigs.add(sig);
         const slotIdx = iframes.length;
         iframes.push({
             srcdoc: trimmed,
             height: hintHeight > 30 ? hintHeight : 0,
         });
+        iframeFps.push(preFp);
 
         const slot = document.createElement('div');
         slot.className = 'zheye-iframe-slot';
         slot.setAttribute('data-iframe-idx', String(slotIdx));
-
-        // 若是 <details><summary>显示前端代码块</summary><pre>...</pre></details>，整块替换
-        const parentDetails = pre.closest('details');
-        if (parentDetails && parentDetails.querySelectorAll('pre').length === 1) {
-            const summary = parentDetails.querySelector('summary');
-            if (summary && JSR_TOGGLE_TEXT_RE.test((summary.textContent || '').trim())) {
-                parentDetails.replaceWith(slot);
-                continue;
-            }
-        }
-
-        pre.replaceWith(slot);
+        replacePreOrWrapper(pre, slot);
     }
 
-    // 3. 移除残留的“显示前端代码块”按钮/外壳与裸文本节点
+    // 3. 终极去重兜底：按文档顺序扫描所有 .zheye-iframe-slot，若存在重复渲染槽位只保留首个
+    const keptSlotFps = [];
+    const allSlots = Array.from(tpl.content.querySelectorAll('.zheye-iframe-slot'));
+    for (const slot of allSlots) {
+        const idx = Number(slot.getAttribute('data-iframe-idx'));
+        const info = iframes[idx];
+        if (!info?.srcdoc) {
+            slot.remove();
+            continue;
+        }
+        const fp = iframeFps[idx] || extractFrontendFingerprint(info.srcdoc);
+        const isDup = keptSlotFps.some((prevFp) => areFrontendDocsDuplicate(prevFp, fp));
+        if (isDup) {
+            slot.remove();
+        } else {
+            keptSlotFps.push(fp);
+        }
+    }
+
+    // 4. 移除残留的“显示前端代码块”按钮/外壳与裸文本节点
     for (const node of chromeNodes) {
         try {
             node.remove();
@@ -530,29 +700,45 @@ function captureDomRenderedSnapshot(mesEl, rawText) {
     const clone = mesTextEl.cloneNode(true);
     clone.querySelectorAll?.('.zheye-floor-bar, .zheye-floor-btn, .mes_edit_textarea').forEach((n) => n.remove());
 
-    // 2. 检测是否存在前端 HTML <pre> 源码块（JSR / 小白盒会隐藏原 <pre> 并额外渲染一个 iframe）
+    // 2. 收集克隆里的所有前端 HTML <pre> 源码块与指纹（JSR / 小白盒会隐藏原 <pre> 并额外渲染一个 iframe）
     const clonePres = Array.from(clone.querySelectorAll('pre'));
-    const hasFrontendPre = clonePres.some((pre) => {
+    const frontendPreFps = [];
+    for (const pre of clonePres) {
         const txt = (pre.querySelector('code')?.textContent ?? pre.textContent ?? '').trim();
-        return isFrontendHtmlCode(txt, true);
-    });
+        if (isFrontendHtmlCode(txt, true)) {
+            frontendPreFps.push(extractFrontendFingerprint(txt));
+        }
+    }
+    const hasFrontendPre = frontendPreFps.length > 0;
+    const preHeightHints = new Array(frontendPreFps.length).fill(0);
 
     // 3. 去重处理 live iframe：
-    //    若属于 <pre> 对应的 JSR 渲染 iframe，则借用它的实测高度并移除重复 iframe，统一由 <pre> 无损还原；
-    //    否则作为独立 iframe 保留。
+    //    凡是与某个前端 <pre> 匹配，或处于 JSR / 小白盒渲染容器内的 iframe，仅借用其真实高度并移除重复 iframe，
+    //    后续统一由干净的 <pre> 还原，彻底避免双重渲染。
     const cloneIframes = Array.from(clone.querySelectorAll('iframe'));
     const finalIframes = [];
-    const preHeightHints = [];
+    let fallbackPreCursor = 0;
+
     cloneIframes.forEach((el, idx) => {
         const info = capturedIframes[idx];
-        const isJsrManagedFrame =
-            hasFrontendPre &&
-            (Boolean(el.closest('.TH-render, [class*="TH-"], [data-jsr], [class*="render"]')) ||
-                !info?.srcdoc ||
-                cloneIframes.length <= clonePres.length);
+        let matchedPreIdx = -1;
+        if (hasFrontendPre && info?.srcdoc) {
+            const frameFp = extractFrontendFingerprint(info.srcdoc);
+            matchedPreIdx = frontendPreFps.findIndex((pfp) => areFrontendDocsDuplicate(pfp, frameFp));
+        }
 
-        if (isJsrManagedFrame) {
-            preHeightHints.push(liveHeights[idx] || 0);
+        const isRendererManagedFrame =
+            matchedPreIdx >= 0 ||
+            (hasFrontendPre &&
+                (Boolean(el.closest('.TH-render, [class*="TH-"], [class*="xiaobaix"], [class*="lwb"], [data-jsr], [data-lwb], [class*="render"]')) ||
+                    !info?.srcdoc ||
+                    cloneIframes.length <= frontendPreFps.length));
+
+        if (isRendererManagedFrame) {
+            const targetHintIdx = matchedPreIdx >= 0 ? matchedPreIdx : fallbackPreCursor++;
+            if (targetHintIdx >= 0 && targetHintIdx < preHeightHints.length && !preHeightHints[targetHintIdx]) {
+                preHeightHints[targetHintIdx] = liveHeights[idx] || 0;
+            }
             el.remove();
             return;
         }
@@ -573,7 +759,7 @@ function captureDomRenderedSnapshot(mesEl, rawText) {
     const sanitized = sanitizeHtmlFragment(clone.innerHTML);
     const mergedIframes = [...finalIframes, ...sanitized.iframes];
 
-    // 5. 将所有前端 HTML <pre><code> 升级为沙盒 iframe 占位槽，同时清除“显示前端代码块”按钮
+    // 5. 将所有前端 HTML <pre><code> 升级为沙盒 iframe 占位槽，去重并清除“显示前端代码块”按钮
     const upgraded = upgradeFrontendCodeBlocksInHtml(sanitized.html, mergedIframes, preHeightHints);
 
     const hasCustomRender =
@@ -693,7 +879,6 @@ export function createBookmarkPayload({ mode = 'single', mesId, rangeStart, rang
 
 export function getPlainExcerpt(bookmark, maxLen = 140) {
     let raw = stripReasoningFromText(bookmark?.primary?.rawText || '');
-    // 摘要预览里剥离前端 HTML 代码块与 style/script，避免卡片列表出现代码片段
     raw = raw.replace(/```(?:html)?\s*[\s\S]*?(?:<!doctype\s+html|<html|<style)[\s\S]*?```/gi, ' ');
     raw = raw.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
     raw = raw.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ');

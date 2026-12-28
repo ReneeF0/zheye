@@ -5,6 +5,8 @@
  * - 本地兜底镜像: 原生 IndexedDB，保证离线秒开与意外兜底
  */
 
+import { DEFAULT_MASK_PREFS } from './masking.js';
+
 export const MODULE_NAME = 'zheye_bookmarks';
 const LS_SETTINGS_KEY = 'zheye_bookmarks_settings_v1';
 const IDB_NAME = 'zheye_bookmarks_idb_v1';
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     floatPos: { right: 14, bottom: 112 },
     customStyleTags: [...DEFAULT_STYLE_TAGS],
     dataFilePath: '',
+    maskPrefs: { ...DEFAULT_MASK_PREFS },
 });
 
 /** @type {Array<any>} */
@@ -120,6 +123,10 @@ export function getSettings() {
     if (!raw.floatPos || typeof raw.floatPos.right !== 'number' || typeof raw.floatPos.bottom !== 'number') {
         raw.floatPos = { ...DEFAULT_SETTINGS.floatPos };
     }
+    raw.maskPrefs = {
+        ...DEFAULT_MASK_PREFS,
+        ...(raw.maskPrefs && typeof raw.maskPrefs === 'object' ? raw.maskPrefs : {}),
+    };
     return raw;
 }
 
