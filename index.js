@@ -97,7 +97,7 @@ async function handleFloorButtonClick(mesId, anchorEl) {
             openLibraryModal({ initialDetailId: existing.id });
             return;
         }
-        const payload = createBookmarkPayload({ mode: 'single', mesId });
+        const payload = await createBookmarkPayload({ mode: 'single', mesId });
         if (payload) {
             await addOrReplaceBookmark(payload);
             showToast(`已收藏 #${mesId} · Roll ${swipeId + 1}`, 'success');

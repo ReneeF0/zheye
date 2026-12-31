@@ -19,6 +19,9 @@ import {
     importBookmarksMerge,
     getBackendLabel,
     getSTContext,
+    DEFAULT_EXPORT_PREFS,
+    DEFAULT_READING_PREFS,
+    getReadingFontStack,
 } from './storage.js';
 import {
     getCurrentChatMeta,
@@ -27,13 +30,15 @@ import {
     createBookmarkPayload,
     getPlainExcerpt,
     stripReasoningFromText,
-    upgradeFrontendCodeBlocksInHtml,
+    resolveEntryRenderable,
     buildAutoResizeSrcdoc,
 } from './capture.js';
 import {
+    EXPORT_CARD_STYLES,
     exportBookmarkHtml,
     exportCollectionHtml,
     exportBookmarkPng,
+    renderBookmarkPngCanvas,
     exportBookmarkMarkdown,
     exportBookmarksJson,
 } from './exporter.js';
@@ -265,7 +270,7 @@ export function openFloorPopover(mesId, anchorEl = null) {
             showToast(`已取消收藏 #${mesId} · Roll ${swipeId + 1}`);
         } else if (act === 'save-single') {
             const { title, recipeOverride } = readQuickRecipe();
-            const payload = createBookmarkPayload({ mode: 'single', mesId, title, recipeOverride });
+            const payload = await createBookmarkPayload({ mode: 'single', mesId, title, recipeOverride });
             if (payload) {
                 await addOrReplaceBookmark(payload);
                 closeFloorPopover();
@@ -273,7 +278,7 @@ export function openFloorPopover(mesId, anchorEl = null) {
             }
         } else if (act === 'save-pair') {
             const { title, recipeOverride } = readQuickRecipe();
-            const payload = createBookmarkPayload({ mode: 'pair', mesId, title, recipeOverride });
+            const payload = await createBookmarkPayload({ mode: 'pair', mesId, title, recipeOverride });
             if (payload) {
                 await addOrReplaceBookmark(payload);
                 closeFloorPopover();
@@ -287,7 +292,7 @@ export function openFloorPopover(mesId, anchorEl = null) {
             const end = parseInt(sheet.querySelector('[data-field="rangeEnd"]')?.value, 10);
             const rangeTitle = sheet.querySelector('[data-field="rangeTitle"]')?.value?.trim() || '';
             const { title, recipeOverride } = readQuickRecipe();
-            const payload = createBookmarkPayload({
+            const payload = await createBookmarkPayload({
                 mode: 'range',
                 mesId,
                 rangeStart: Number.isNaN(start) ? mesId : start,
@@ -332,6 +337,42 @@ function ensurePreviewMaskCss() {
     const darkCss = getMaskCssRules(true, '[data-zheye-theme="ink"]');
     styleEl.textContent = lightCss + '\n' + darkCss;
     document.head.appendChild(styleEl);
+}
+
+function openPngPreviewLightbox(dataUrl, onDownload) {
+    document.getElementById('zheye-png-lightbox')?.remove();
+    const settings = getSettings();
+    const overlay = document.createElement('div');
+    overlay.id = 'zheye-png-lightbox';
+    overlay.className = 'zheye-lightbox';
+    overlay.setAttribute('data-zheye-theme', settings.theme);
+    overlay.setAttribute('data-tt-mobile-surface', 'fullscreen-window');
+    overlay.innerHTML = `
+      <div class="zheye-lightbox-bar">
+        <span class="zheye-lightbox-title">分享长图预览（可长按保存或点右侧下载）</span>
+        <div class="zheye-lightbox-acts">
+          <button type="button" class="zheye-btn is-accent" data-lb="save">保存图片</button>
+          <button type="button" class="zheye-icon-btn" data-lb="close" aria-label="关闭">✕</button>
+        </div>
+      </div>
+      <div class="zheye-lightbox-stage">
+        <img src="${dataUrl}" alt="折页分享长图预览" class="zheye-lightbox-img">
+      </div>
+    `;
+    overlay.addEventListener('click', async (e) => {
+        if (e.target === overlay || e.target.closest('[data-lb="close"]')) {
+            overlay.remove();
+            return;
+        }
+        if (e.target.closest('[data-lb="save"]')) {
+            try {
+                await onDownload();
+            } catch (err) {
+                showToast(`保存失败：${err.message || err}`, 'error');
+            }
+        }
+    });
+    document.body.appendChild(overlay);
 }
 
 let modalRoot = null;
@@ -669,12 +710,15 @@ function renderDetailView(container) {
             <button type="button" class="zheye-seg ${modalState.renderMode === 'raw' ? 'is-active' : ''}" data-rmode="raw">纯净原文</button>
           </div>
           <div class="zheye-detail-bar-right">
+            <button type="button" class="zheye-pill-btn" data-dact="toggle-typo">排版</button>
             <button type="button" class="zheye-pill-btn ${!modalState.hideReasoning ? 'is-active' : ''}" data-dact="toggle-reason">
               ${modalState.hideReasoning ? '思维链已藏' : '显示思维链'}
             </button>
             <button type="button" class="zheye-pill-btn" data-dact="copy-text">复制</button>
           </div>
         </div>
+
+        <div class="zheye-typo-panel" id="zheye-typo-panel" hidden></div>
 
         ${parallels.length > 1 ? `
           <div class="zheye-parallel-bar">
@@ -706,23 +750,28 @@ function renderDetailView(container) {
         </div>
 
         <div class="zheye-export-wrap" id="zheye-export-panel" hidden>
+          <div class="zheye-expcfg-box" id="zheye-expcfg-box"></div>
           <div class="zheye-mask-box" id="zheye-mask-box"></div>
           <div class="zheye-export-panel">
-            <button type="button" class="zheye-export-opt" data-exp="html">
-              <strong>独立精装 HTML（推荐）</strong>
-              <span>保留正则渲染与交互，支持一键打码</span>
+            <button type="button" class="zheye-export-opt is-featured" data-exp="png-preview">
+              <strong>预览分享长图</strong>
+              <span>先看实际成图效果，满意再一键保存</span>
             </button>
-            <button type="button" class="zheye-export-opt" data-exp="png">
-              <strong>高清书签长图 PNG</strong>
-              <span>2x 书页排版长图，支持一键打码</span>
+            <button type="button" class="zheye-export-opt is-featured" data-exp="png">
+              <strong>直接导出高清长图 PNG</strong>
+              <span>2x 精装版式 + 状态栏渲染 + 一键打码</span>
+            </button>
+            <button type="button" class="zheye-export-opt" data-exp="html">
+              <strong>独立精装 HTML</strong>
+              <span>保留完整正则交互，支持版式与打码</span>
             </button>
             <button type="button" class="zheye-export-opt" data-exp="md">
               <strong>纯净 Markdown (.md)</strong>
-              <span>干净文学排版，适合导入笔记或阅读器</span>
+              <span>干净文学排版，遵循上方显示开关</span>
             </button>
             <button type="button" class="zheye-export-opt" data-exp="json">
               <strong>单条 JSON 档案</strong>
-              <span>保留全部数据与配方，随时导入还原</span>
+              <span>保留全部原始数据与配方，随时导入</span>
             </button>
           </div>
         </div>
@@ -933,6 +982,220 @@ function renderDetailView(container) {
         });
     };
 
+    const EXPORT_FIELD_TOGGLES = [
+        { key: 'showCharHeader', label: '角色名' },
+        { key: 'showTitle', label: '标题' },
+        { key: 'showFloor', label: '楼层/Roll' },
+        { key: 'showTime', label: '时间' },
+        { key: 'showModel', label: '模型' },
+        { key: 'showPreset', label: '预设' },
+        { key: 'showTags', label: '文风标签' },
+        { key: 'showNote', label: '我的批注' },
+        { key: 'showWatermark', label: '折页落款' },
+    ];
+
+    const getCurrentExportOptions = () => ({
+        ...DEFAULT_EXPORT_PREFS,
+        ...(getSettings().exportPrefs || {}),
+    });
+
+    const renderExportCustomizerBox = () => {
+        const box = container.querySelector('#zheye-expcfg-box');
+        if (!box) return;
+        const ep = getCurrentExportOptions();
+
+        box.innerHTML = `
+          <div class="zheye-expcfg-head">
+            <div>
+              <div class="zheye-mask-title">分享版式与显示内容</div>
+              <div class="zheye-mask-sub">发给别人时可自由隐藏楼层、模型、预设等信息</div>
+            </div>
+            <div class="zheye-expcfg-quick">
+              <button type="button" class="zheye-mini-act" data-epreset="clean">纯净分享</button>
+              <button type="button" class="zheye-mini-act" data-epreset="full">全选</button>
+            </div>
+          </div>
+
+          <div class="zheye-swatch-grid">
+            ${EXPORT_CARD_STYLES.map((st) => `
+              <button type="button" class="zheye-swatch ${ep.cardStyle === st.id ? 'is-selected' : ''}" data-ecard="${st.id}" title="${escapeHtml(st.desc)}">
+                <span class="zheye-swatch-thumb zheye-thumb--${st.id}">
+                  <i class="zheye-thumb-bar"></i>
+                  <i class="zheye-thumb-line"></i>
+                  <i class="zheye-thumb-line is-short"></i>
+                </span>
+                <span class="zheye-swatch-name">${escapeHtml(st.label)}</span>
+                <span class="zheye-swatch-en">${st.en}</span>
+              </button>
+            `).join('')}
+          </div>
+
+          <div class="zheye-label">
+            <span>导出时附带哪些信息（点击开关，自动记住）</span>
+            <div class="zheye-expcfg-chips">
+              ${EXPORT_FIELD_TOGGLES.map((item) => `
+                <button type="button" class="zheye-chip ${ep[item.key] ? 'is-selected' : ''}" data-efield="${item.key}">
+                  ${ep[item.key] ? '✓ ' : ''}${item.label}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        `;
+
+        box.querySelectorAll('[data-ecard]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const cur = getCurrentExportOptions();
+                saveSettings({ exportPrefs: { ...cur, cardStyle: btn.getAttribute('data-ecard') } });
+                renderExportCustomizerBox();
+            });
+        });
+
+        box.querySelectorAll('[data-efield]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const key = btn.getAttribute('data-efield');
+                const cur = getCurrentExportOptions();
+                saveSettings({ exportPrefs: { ...cur, [key]: !cur[key] } });
+                renderExportCustomizerBox();
+            });
+        });
+
+        box.querySelectorAll('[data-epreset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const preset = btn.getAttribute('data-epreset');
+                const cur = getCurrentExportOptions();
+                if (preset === 'clean') {
+                    saveSettings({
+                        exportPrefs: {
+                            ...cur,
+                            showCharHeader: true,
+                            showTitle: true,
+                            showFloor: false,
+                            showTime: false,
+                            showModel: false,
+                            showPreset: false,
+                            showTags: false,
+                            showNote: false,
+                            showWatermark: true,
+                        },
+                    });
+                } else {
+                    saveSettings({
+                        exportPrefs: {
+                            ...cur,
+                            showCharHeader: true,
+                            showTitle: true,
+                            showFloor: true,
+                            showTime: true,
+                            showModel: true,
+                            showPreset: true,
+                            showTags: true,
+                            showNote: true,
+                            showWatermark: true,
+                        },
+                    });
+                }
+                renderExportCustomizerBox();
+            });
+        });
+    };
+
+    const getCurrentReadingPrefs = () => ({
+        ...DEFAULT_READING_PREFS,
+        ...(getSettings().readingPrefs || {}),
+    });
+
+    const renderTypographyPanel = () => {
+        const panel = container.querySelector('#zheye-typo-panel');
+        if (!panel) return;
+        const rp = getCurrentReadingPrefs();
+
+        panel.innerHTML = `
+          <div class="zheye-typo-head">
+            <span>阅读与导出排版（实时生效，不重载状态栏）</span>
+            <button type="button" class="zheye-mini-act" data-treset="1">恢复默认</button>
+          </div>
+          <div class="zheye-typo-toggles">
+            <button type="button" class="zheye-chip ${rp.firstLineIndent ? 'is-selected' : ''}" data-tbool="firstLineIndent">
+              ${rp.firstLineIndent ? '✓ ' : ''}首行缩进 2 字
+            </button>
+            <button type="button" class="zheye-chip ${rp.justify ? 'is-selected' : ''}" data-tbool="justify">
+              ${rp.justify ? '✓ ' : ''}两端对齐
+            </button>
+          </div>
+          <div class="zheye-typo-row">
+            <span>行距</span>
+            <div class="zheye-seg-group">
+              <button type="button" class="zheye-seg ${rp.lineHeight <= 1.8 ? 'is-active' : ''}" data-tnum="lineHeight" data-tval="1.75">紧凑</button>
+              <button type="button" class="zheye-seg ${rp.lineHeight > 1.8 && rp.lineHeight < 2.05 ? 'is-active' : ''}" data-tnum="lineHeight" data-tval="1.95">舒适</button>
+              <button type="button" class="zheye-seg ${rp.lineHeight >= 2.05 ? 'is-active' : ''}" data-tnum="lineHeight" data-tval="2.15">舒朗</button>
+            </div>
+          </div>
+          <div class="zheye-typo-row">
+            <span>字号</span>
+            <div class="zheye-seg-group">
+              <button type="button" class="zheye-seg ${rp.fontSize <= 15 ? 'is-active' : ''}" data-tnum="fontSize" data-tval="14.5">小</button>
+              <button type="button" class="zheye-seg ${rp.fontSize > 15 && rp.fontSize < 17 ? 'is-active' : ''}" data-tnum="fontSize" data-tval="16">标准</button>
+              <button type="button" class="zheye-seg ${rp.fontSize >= 17 ? 'is-active' : ''}" data-tnum="fontSize" data-tval="17.5">大</button>
+            </div>
+          </div>
+          <div class="zheye-typo-row">
+            <span>段距</span>
+            <div class="zheye-seg-group">
+              <button type="button" class="zheye-seg ${rp.paragraphGap <= 0.8 ? 'is-active' : ''}" data-tnum="paragraphGap" data-tval="0.7">紧</button>
+              <button type="button" class="zheye-seg ${rp.paragraphGap > 0.8 && rp.paragraphGap < 1.2 ? 'is-active' : ''}" data-tnum="paragraphGap" data-tval="1">适中</button>
+              <button type="button" class="zheye-seg ${rp.paragraphGap >= 1.2 ? 'is-active' : ''}" data-tnum="paragraphGap" data-tval="1.35">宽</button>
+            </div>
+          </div>
+          <div class="zheye-typo-row">
+            <span>字距</span>
+            <div class="zheye-seg-group">
+              <button type="button" class="zheye-seg ${rp.letterSpacing <= 0.01 ? 'is-active' : ''}" data-tnum="letterSpacing" data-tval="0">标准</button>
+              <button type="button" class="zheye-seg ${rp.letterSpacing > 0.01 && rp.letterSpacing < 0.05 ? 'is-active' : ''}" data-tnum="letterSpacing" data-tval="0.035">微舒</button>
+              <button type="button" class="zheye-seg ${rp.letterSpacing >= 0.05 ? 'is-active' : ''}" data-tnum="letterSpacing" data-tval="0.06">宽雅</button>
+            </div>
+          </div>
+          <div class="zheye-typo-row">
+            <span>字体</span>
+            <div class="zheye-seg-group">
+              <button type="button" class="zheye-seg ${rp.fontFamily === 'serif' ? 'is-active' : ''}" data-tstr="fontFamily" data-tval="serif">雅宋</button>
+              <button type="button" class="zheye-seg ${rp.fontFamily === 'sans' ? 'is-active' : ''}" data-tstr="fontFamily" data-tval="sans">清黑</button>
+              <button type="button" class="zheye-seg ${rp.fontFamily === 'kai' ? 'is-active' : ''}" data-tstr="fontFamily" data-tval="kai">楷韵</button>
+            </div>
+          </div>
+        `;
+
+        const commitTypo = (patch) => {
+            const next = { ...getCurrentReadingPrefs(), ...patch };
+            saveSettings({ readingPrefs: next });
+            applyLiveReadingTypography(stage, getSettings().theme);
+            renderTypographyPanel();
+        };
+
+        panel.querySelector('[data-treset]')?.addEventListener('click', () => {
+            commitTypo({ ...DEFAULT_READING_PREFS });
+        });
+        panel.querySelectorAll('[data-tbool]').forEach((b) => {
+            b.addEventListener('click', () => {
+                const k = b.getAttribute('data-tbool');
+                commitTypo({ [k]: !getCurrentReadingPrefs()[k] });
+            });
+        });
+        panel.querySelectorAll('[data-tnum]').forEach((b) => {
+            b.addEventListener('click', () => {
+                const k = b.getAttribute('data-tnum');
+                commitTypo({ [k]: parseFloat(b.getAttribute('data-tval')) });
+            });
+        });
+        panel.querySelectorAll('[data-tstr]').forEach((b) => {
+            b.addEventListener('click', () => {
+                const k = b.getAttribute('data-tstr');
+                commitTypo({ [k]: b.getAttribute('data-tval') });
+            });
+        });
+    };
+
+    renderTypographyPanel();
+    renderExportCustomizerBox();
     renderMaskBox();
 
     // 绑定事件
@@ -1011,15 +1274,32 @@ function renderDetailView(container) {
             const latest = getBookmarkById(bookmark.id) || bookmark;
             try {
                 const maskOptions = getCurrentMaskOptions();
-                if (kind === 'html') {
-                    exportBookmarkHtml(latest, { hideReasoning: modalState.hideReasoning, maskOptions });
+                const exportOptions = getCurrentExportOptions();
+                if (kind === 'png-preview') {
+                    showToast('正在渲染分享长图预览…');
+                    const { canvas } = await renderBookmarkPngCanvas(latest, {
+                        hideReasoning: modalState.hideReasoning,
+                        maskOptions,
+                        exportOptions,
+                    });
+                    const dataUrl = canvas.toDataURL('image/png');
+                    openPngPreviewLightbox(dataUrl, async () => {
+                        await exportBookmarkPng(latest, {
+                            hideReasoning: modalState.hideReasoning,
+                            maskOptions,
+                            exportOptions,
+                        });
+                        showToast('高清分享长图已保存', 'success');
+                    });
+                } else if (kind === 'html') {
+                    exportBookmarkHtml(latest, { hideReasoning: modalState.hideReasoning, maskOptions, exportOptions });
                     showToast(maskOptions.enabled ? '已导出打码版精装 HTML' : '已导出独立精装 HTML', 'success');
                 } else if (kind === 'png') {
-                    showToast(maskOptions.enabled ? '正在生成打码版高清长图…' : '正在生成高清书签长图…');
-                    await exportBookmarkPng(latest, { hideReasoning: modalState.hideReasoning, maskOptions });
-                    showToast(maskOptions.enabled ? '打码版书签长图已生成' : '书签长图已生成', 'success');
+                    showToast(maskOptions.enabled ? '正在生成打码版高清长图…' : '正在生成高清分享长图…');
+                    await exportBookmarkPng(latest, { hideReasoning: modalState.hideReasoning, maskOptions, exportOptions });
+                    showToast(maskOptions.enabled ? '打码版分享长图已生成' : '高清分享长图已生成', 'success');
                 } else if (kind === 'md') {
-                    exportBookmarkMarkdown(latest, { hideReasoning: modalState.hideReasoning });
+                    exportBookmarkMarkdown(latest, { hideReasoning: modalState.hideReasoning, exportOptions });
                     showToast('已导出 Markdown', 'success');
                 } else if (kind === 'json') {
                     exportBookmarksJson([latest], latest.title || `折页_${latest.primary?.mesId ?? 0}`);
@@ -1036,7 +1316,13 @@ function renderDetailView(container) {
         if (!actBtn) return;
         const act = actBtn.getAttribute('data-dact');
 
-        if (act === 'toggle-reason') {
+        if (act === 'toggle-typo') {
+            const tPanel = container.querySelector('#zheye-typo-panel');
+            if (tPanel) {
+                tPanel.hidden = !tPanel.hidden;
+                actBtn.classList.toggle('is-active', !tPanel.hidden);
+            }
+        } else if (act === 'toggle-reason') {
             modalState.hideReasoning = !modalState.hideReasoning;
             renderLibraryModal();
         } else if (act === 'copy-text') {
@@ -1133,11 +1419,103 @@ function ensureIframeHeightListener() {
     });
 }
 
+function buildShadowTypographyCss(rp, isDark, isUser) {
+    const fontStack = getReadingFontStack(rp.fontFamily);
+    const indentVal = !isUser && rp.firstLineIndent ? '2em' : '0';
+    const alignVal = rp.justify ? 'justify' : 'left';
+    return `
+      :host {
+        display: block;
+        color: ${isDark ? '#ECEAE4' : '#24211D'};
+        font-family: ${fontStack};
+        font-size: ${rp.fontSize}px;
+        line-height: ${rp.lineHeight};
+        letter-spacing: ${rp.letterSpacing}em;
+        overflow-wrap: break-word;
+        word-break: break-word;
+        text-rendering: optimizeLegibility;
+      }
+      .zheye-shadow-content > p {
+        margin: 0 0 ${rp.paragraphGap}em;
+        text-indent: ${indentVal};
+        text-align: ${alignVal};
+        text-justify: inter-ideograph;
+      }
+      .zheye-shadow-content > p:last-child { margin-bottom: 0; }
+      .zheye-shadow-content > p:has(> img:only-child),
+      .zheye-shadow-content > p:has(> br:only-child) {
+        text-indent: 0;
+      }
+      p { margin: 0 0 ${rp.paragraphGap}em; }
+      p:last-child { margin-bottom: 0; }
+      img { max-width: 100%; height: auto; border-radius: 8px; }
+      blockquote {
+        margin: 0.8em 0;
+        padding: 0.45em 0.95em;
+        border-left: 3px solid ${isDark ? '#D68C6B' : '#B84A39'};
+        background: ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)'};
+        border-radius: 0 6px 6px 0;
+        text-indent: 0;
+      }
+      pre, code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        letter-spacing: 0;
+        text-indent: 0;
+      }
+      pre {
+        overflow-x: auto;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: ${isDark ? '#141518' : '#F2EDE4'};
+      }
+      .zheye-iframe-frame {
+        display: block;
+        width: 100%;
+        border: none;
+        border-radius: 10px;
+        background: transparent;
+        margin: 6px 0 12px;
+        overflow: hidden;
+      }
+      ${modalState.hideReasoning ? '.mes_reasoning, .reasoning_block, details.reasoning { display: none !important; }' : ''}
+    `;
+}
+
+function applyLiveReadingTypography(stageEl, theme) {
+    if (!stageEl) return;
+    const rp = { ...DEFAULT_READING_PREFS, ...(getSettings().readingPrefs || {}) };
+    const isDark = theme === 'ink';
+
+    // 更新纯原文视图 CSS 变量
+    stageEl.style.setProperty('--zy-read-font', getReadingFontStack(rp.fontFamily));
+    stageEl.style.setProperty('--zy-read-size', `${rp.fontSize}px`);
+    stageEl.style.setProperty('--zy-read-lh', String(rp.lineHeight));
+    stageEl.style.setProperty('--zy-read-pgap', `${rp.paragraphGap}em`);
+    stageEl.style.setProperty('--zy-read-ls', `${rp.letterSpacing}em`);
+    stageEl.style.setProperty('--zy-read-indent', rp.firstLineIndent ? '2em' : '0');
+    stageEl.style.setProperty('--zy-read-align', rp.justify ? 'justify' : 'left');
+
+    // 原地更新每个 Shadow DOM 内的排版样式（零重绘、不重载状态栏 iframe）
+    stageEl.querySelectorAll('.zheye-shadow-host').forEach((host) => {
+        const shadow = host.shadowRoot;
+        if (!shadow) return;
+        const typoStyle = shadow.querySelector('style[data-zy-typo="1"]');
+        if (typoStyle) {
+            const isUser = host.getAttribute('data-is-user') === '1';
+            typoStyle.textContent = buildShadowTypographyCss(rp, isDark, isUser);
+        }
+    });
+}
+
 function renderStageEntries(stageEl, entries, theme) {
     if (!stageEl) return;
     ensureIframeHeightListener();
     iframeRegistry.clear();
     stageEl.innerHTML = '';
+
+    const rp = { ...DEFAULT_READING_PREFS, ...(getSettings().readingPrefs || {}) };
+    const isDark = theme === 'ink';
 
     for (const entry of entries) {
         const block = document.createElement('div');
@@ -1164,76 +1542,42 @@ function renderStageEntries(stageEl, entries, theme) {
 
         if (modalState.renderMode === 'raw') {
             const rawDiv = document.createElement('div');
-            rawDiv.className = 'zheye-raw-prose';
+            rawDiv.className = `zheye-raw-prose ${entry.isUser ? 'is-user' : 'is-char'}`;
             const cleanText = modalState.hideReasoning ? stripReasoningFromText(entry.rawText) : entry.rawText;
-            rawDiv.textContent = cleanText;
+            const paras = String(cleanText || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+            rawDiv.innerHTML = paras.length
+                ? paras.map((p) => `<p>${escapeHtml(p)}</p>`).join('')
+                : `<p>${escapeHtml(cleanText || '')}</p>`;
             block.appendChild(rawDiv);
         } else {
-            // 使用 Shadow DOM 隔离展示正则渲染，彻底防止正则 CSS 污染酒馆或折页 UI
             const host = document.createElement('div');
             host.className = 'zheye-shadow-host';
+            host.setAttribute('data-is-user', entry.isUser ? '1' : '0');
             const shadow = host.attachShadow({ mode: 'open' });
 
-            const isDark = theme === 'ink';
-            const baseCss = `
-              :host {
-                display: block;
-                color: ${isDark ? '#ECEAE4' : '#24211D'};
-                font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
-                font-size: 15.5px;
-                line-height: 1.85;
-                overflow-wrap: break-word;
-                word-break: break-word;
-              }
-              p { margin: 0 0 0.85em; }
-              p:last-child { margin-bottom: 0; }
-              img { max-width: 100%; height: auto; border-radius: 8px; }
-              blockquote {
-                margin: 0.7em 0;
-                padding: 0.4em 0.9em;
-                border-left: 3px solid ${isDark ? '#D68C6B' : '#B84A39'};
-                background: ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)'};
-                border-radius: 0 6px 6px 0;
-              }
-              pre, code {
-                font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-                font-size: 0.9em;
-              }
-              pre {
-                overflow-x: auto;
-                padding: 10px 12px;
-                border-radius: 8px;
-                background: ${isDark ? '#141518' : '#F2EDE4'};
-              }
-              .zheye-iframe-frame {
-                display: block;
-                width: 100%;
-                border: none;
-                border-radius: 10px;
-                background: transparent;
-                margin: 6px 0;
-                overflow: hidden;
-              }
-              ${modalState.hideReasoning ? '.mes_reasoning, .reasoning_block, details.reasoning { display: none !important; }' : ''}
-            `;
+            const resolved = resolveEntryRenderable(entry);
 
-            const styleEl = document.createElement('style');
-            styleEl.textContent = baseCss + '\n' + (entry.extractedStyles || '');
-            shadow.appendChild(styleEl);
+            const typoStyleEl = document.createElement('style');
+            typoStyleEl.setAttribute('data-zy-typo', '1');
+            typoStyleEl.textContent = buildShadowTypographyCss(rp, isDark, entry.isUser);
+            shadow.appendChild(typoStyleEl);
 
-            const rawRendered = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
-            const upgraded = upgradeFrontendCodeBlocksInHtml(rawRendered, entry.iframes || []);
+            if (resolved.styles) {
+                const extStyleEl = document.createElement('style');
+                extStyleEl.setAttribute('data-zy-ext', '1');
+                extStyleEl.textContent = resolved.styles;
+                shadow.appendChild(extStyleEl);
+            }
 
             const contentWrap = document.createElement('div');
             contentWrap.className = 'zheye-shadow-content';
-            contentWrap.innerHTML = upgraded.html;
+            contentWrap.innerHTML = resolved.html;
 
-            // 还原前端代码块与同源 iframe 占位槽（自带自适应高度，无边框无缝融入）
-            if (upgraded.iframes.length > 0) {
+            if (resolved.iframes.length > 0) {
                 const baseHref = `${window.location.origin}/`;
                 contentWrap.querySelectorAll('.zheye-iframe-slot').forEach((slot) => {
                     const idx = Number(slot.getAttribute('data-iframe-idx'));
-                    const info = upgraded.iframes[idx];
+                    const info = resolved.iframes[idx];
                     if (info?.srcdoc) {
                         const token = `zyfr_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`;
                         const fr = document.createElement('iframe');
@@ -1254,6 +1598,8 @@ function renderStageEntries(stageEl, entries, theme) {
 
         stageEl.appendChild(block);
     }
+
+    applyLiveReadingTypography(stageEl, theme);
 }
 
 // ---------- 设置视图 ----------

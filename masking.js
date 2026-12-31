@@ -220,7 +220,7 @@ export function maskPlainTextToHtml(text, compiled, maskConfig) {
         .join('');
 }
 
-function maskDomTextNodes(root, compiled, maskConfig) {
+export function maskDomTextNodes(root, compiled, maskConfig) {
     if (!root || !compiled?.active) return;
     const skipTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'CODE', 'PRE']);
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -629,7 +629,7 @@ export function measureMaskTokenCanvas(ctx, token, { font, sansFont, fontSize, m
     return Math.ceil(w);
 }
 
-export function wrapMaskedCanvasText(ctx, text, maxWidth, compiled, { font, sansFont, fontSize, maskConfig }) {
+export function wrapMaskedCanvasText(ctx, text, maxWidth, compiled, { font, sansFont, fontSize, maskConfig, firstLineIndentPx = 0 }) {
     const lines = [];
     const paras = String(text || '').split(/\r?\n/);
 
@@ -637,13 +637,22 @@ export function wrapMaskedCanvasText(ctx, text, maxWidth, compiled, { font, sans
     ctx.font = font;
 
     for (const para of paras) {
-        if (!para.trim()) {
+        const trimmedPara = para.trim();
+        if (!trimmedPara) {
             lines.push([]);
             continue;
         }
         const tokens = compiled?.active ? tokenizeMaskedText(para, compiled) : [{ type: 'text', text: para }];
         let curLine = [];
         let curWidth = 0;
+        // 段落首行缩进（跳过纯符号分割线如 --- / ***）
+        if (firstLineIndentPx > 0 && !/^[-—*·•═─_~\s]+$/.test(trimmedPara)) {
+            const safeIndent = Math.min(firstLineIndentPx, Math.floor(maxWidth * 0.35));
+            if (safeIndent > 0) {
+                curLine.push({ type: 'spacer', width: safeIndent });
+                curWidth = safeIndent;
+            }
+        }
 
         for (const tk of tokens) {
             if (tk.type === 'mask') {
@@ -701,6 +710,10 @@ export function drawMaskedCanvasLine(ctx, segments, startX, baselineY, {
     let x = startX;
 
     for (const seg of segments) {
+        if (seg.type === 'spacer') {
+            x += seg.width;
+            continue;
+        }
         if (seg.type === 'text') {
             ctx.font = font;
             ctx.fillStyle = textColor;

@@ -1,13 +1,15 @@
 /**
- * 折页 · 楼层与正则渲染捕获引擎
+ * 折页 · 楼层与正则渲染捕获引擎 v1.2.1
  * 支持单层、番外双层(User+Char)、多楼层切片、同楼层多 Roll 独立快照、
- * 正则 HTML/CSS、酒馆助手(JS-Slash-Runner)/小白盒前端代码块自动还原与智能去重，
- * 以及模型与预设自动探测。
+ * 正则 HTML/CSS、酒馆助手/小白x前端代码块自动还原与智能去重、
+ * 以及「轻舟」旧楼折叠状态栏自动无损展开与旧收藏原地恢复。
  */
 
 import { getSTContext } from './storage.js';
 
 const JSR_TOGGLE_TEXT_RE = /^(?:[▶▼▸▾►▽△▲•·\s]*)?(?:显示|隐藏|展开|收起)?(?:前端)?代码块(?:\s*\(.*\))?$|^(?:show|hide)\s+(?:frontend\s+)?code(?:\s+block)?$/i;
+const QINGZHOU_FOLD_TEXT_RE = /(?:已无损隐藏.*状态栏|旧楼状态栏.*隐藏|点击秒开|已折叠旧楼|轻舟.*(?:隐藏|折叠))/i;
+const QINGZHOU_CLASS_RE = /\b(?:qz-(?:fold|hide|placeholder|stub|bar|banner|collapsed|mask|card)|qingzhou-(?:fold|hide|placeholder|stub|bar|banner|collapsed))\b/i;
 
 const GENERIC_HTML_IDS = new Set([
     'app', 'root', 'main', 'container', 'content', 'wrapper', 'box', 'card', 'header', 'footer', 'body', 'page',
@@ -66,7 +68,6 @@ function isJsrChromeElement(el) {
         return true;
     }
 
-    // 只检查不包含正文/代码块的浅层提示元素，避免误删大容器
     if (el.querySelector('pre, iframe, article, blockquote')) return false;
     const txt = (el.textContent || '').trim();
     if (txt && txt.length <= 32 && JSR_TOGGLE_TEXT_RE.test(txt)) {
@@ -75,13 +76,191 @@ function isJsrChromeElement(el) {
     return false;
 }
 
+// ==================== 轻舟 (Qingzhou) 旧楼折叠状态栏适配 ====================
+
+function isQingzhouPlaceholderElement(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'pre' || tag === 'code' || tag === 'iframe' || tag === 'style' || tag === 'script') return false;
+
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (
+        QINGZHOU_CLASS_RE.test(cls) ||
+        el.hasAttribute('data-qz-placeholder') ||
+        el.hasAttribute('data-qingzhou-placeholder') ||
+        el.hasAttribute('data-qz-fold-bar') ||
+        el.hasAttribute('data-qingzhou-fold-bar')
+    ) {
+        if (!el.querySelector('iframe, pre, article')) return true;
+    }
+
+    if (el.querySelector('iframe, pre, article, blockquote, table')) return false;
+    const pCount = el.querySelectorAll('p').length;
+    if (pCount > 1) return false;
+
+    const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (txt && txt.length <= 68 && QINGZHOU_FOLD_TEXT_RE.test(txt)) {
+        return true;
+    }
+    return false;
+}
+
+function findQingzhouFoldBars(root) {
+    if (!root) return [];
+    const matched = [];
+    const all = Array.from(root.querySelectorAll('*'));
+    for (const el of all) {
+        if (isQingzhouPlaceholderElement(el)) {
+            matched.push(el);
+        }
+    }
+    return matched.filter((el) => !matched.some((other) => other !== el && other.contains(el)));
+}
+
 /**
- * 提取前端文档的多维内容指纹（剥离 <!doctype>/<head> 通用样板，避免不同卡片误判，同时精准识别同一张卡的源码版与 JSR/小白盒已运行版）
+ * 清理克隆/历史 HTML 中的轻舟折叠占位条，并尝试还原被轻舟隐藏的同级真实节点与 data-srcdoc
  */
+export function stripQingzhouPlaceholders(root) {
+    if (!root) return { removedCount: 0 };
+    let removedCount = 0;
+
+    // 1. 还原被轻舟通过 hidden/display:none 或 data-srcdoc 休眠的节点
+    const qzHiddenSelectors = [
+        '[data-qz-hidden]',
+        '[data-qingzhou-hidden]',
+        '[data-qz-orig-display]',
+        '[data-qingzhou-orig-display]',
+        '[class*="qz-hidden"]',
+        '[class*="qingzhou-hidden"]',
+        '[class*="qz-folded"]',
+        '[class*="qingzhou-folded"]',
+    ].join(',');
+    root.querySelectorAll?.(qzHiddenSelectors)?.forEach((el) => {
+        const origDisp = el.getAttribute('data-qz-orig-display') || el.getAttribute('data-qingzhou-orig-display') || '';
+        el.removeAttribute('hidden');
+        el.removeAttribute('data-qz-hidden');
+        el.removeAttribute('data-qingzhou-hidden');
+        if (origDisp) {
+            el.style.display = origDisp;
+        } else if (el.style?.display === 'none') {
+            el.style.removeProperty('display');
+        }
+        el.classList?.remove('qz-hidden', 'qingzhou-hidden', 'qz-folded', 'qingzhou-folded');
+    });
+
+    root.querySelectorAll?.('iframe')?.forEach((fr) => {
+        if (!fr.getAttribute('srcdoc')) {
+            const stashed =
+                fr.getAttribute('data-qz-srcdoc') ||
+                fr.getAttribute('data-qingzhou-srcdoc') ||
+                fr.getAttribute('data-orig-srcdoc') ||
+                fr.getAttribute('data-srcdoc');
+            if (stashed) fr.setAttribute('srcdoc', stashed);
+        }
+        if (fr.style?.display === 'none') {
+            fr.style.removeProperty('display');
+        }
+    });
+
+    // 2. 移除所有轻舟折叠占位横条
+    const bars = findQingzhouFoldBars(root);
+    for (const bar of bars) {
+        const checkUnhideSibling = (sib) => {
+            if (!sib || sib.nodeType !== Node.ELEMENT_NODE) return;
+            const idLower = (sib.id || '').toLowerCase();
+            if (idLower.includes('data-source') || idLower.includes('datasource')) return;
+            if (sib.style?.display === 'none' || sib.hasAttribute('hidden')) {
+                const looksLikeRender =
+                    sib.tagName.toLowerCase() === 'iframe' ||
+                    Boolean(sib.querySelector?.('iframe, .TH-render, style')) ||
+                    /\b(?:TH-|render|status|topbar|card|panel|widget)\b/i.test(String(sib.className || ''));
+                if (looksLikeRender) {
+                    sib.removeAttribute('hidden');
+                    sib.style.removeProperty('display');
+                }
+            }
+        };
+        checkUnhideSibling(bar.previousElementSibling);
+        checkUnhideSibling(bar.nextElementSibling);
+
+        try {
+            bar.remove();
+            removedCount++;
+        } catch (_) {}
+    }
+
+    // 3. 清理残留的裸文本
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const strayTexts = [];
+    let tn;
+    while ((tn = walker.nextNode())) {
+        const txt = (tn.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length <= 64 && QINGZHOU_FOLD_TEXT_RE.test(txt)) {
+            strayTexts.push(tn);
+        }
+    }
+    for (const tnNode of strayTexts) {
+        tnNode.remove();
+        removedCount++;
+    }
+
+    return { removedCount };
+}
+
+/**
+ * 收藏捕获前：如果活 DOM 中的楼层正处于「轻舟」旧楼折叠状态，自动点开其「展开」按钮并等待还原完毕
+ */
+async function ensureQingzhouUnfoldedInDom(mesEl) {
+    if (!mesEl) return false;
+    const bars = findQingzhouFoldBars(mesEl);
+    if (!bars.length) return false;
+
+    const beforeIframes = mesEl.querySelectorAll('iframe').length;
+
+    for (const bar of bars) {
+        const buttons = Array.from(bar.querySelectorAll('button, [role="button"], .btn, span, a'));
+        const expandBtn = buttons.find((b) => /展开|恢复|打开|显示/.test((b.textContent || '').trim()));
+        try {
+            (expandBtn || bar).click();
+        } catch (_) {}
+    }
+
+    const deadline = Date.now() + 700;
+    while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 35));
+        const remaining = findQingzhouFoldBars(mesEl);
+        const nowIframes = mesEl.querySelectorAll('iframe').length;
+        if (remaining.length === 0 || nowIframes > beforeIframes) {
+            await new Promise((r) => setTimeout(r, 120));
+            return true;
+        }
+    }
+    return true;
+}
+
+/**
+ * 调用酒馆原生格式化/正则管线对原始消息重新渲染（用于离线旧楼层或旧收藏缺失状态栏时原地无损恢复）
+ */
+function formatViaTavernPipeline(rawText, { name = '', isSystem = false, isUser = false, mesId = 0 } = {}) {
+    const ctx = getSTContext();
+    if (!ctx || typeof ctx.messageFormatting !== 'function') return '';
+    try {
+        const html = ctx.messageFormatting(
+            String(rawText || ''),
+            String(name || ''),
+            Boolean(isSystem),
+            Boolean(isUser),
+            Number(mesId ?? 0),
+        );
+        return typeof html === 'string' ? html : '';
+    } catch (_) {
+        return '';
+    }
+}
+
 function extractFrontendFingerprint(rawDoc) {
     const src = String(rawDoc || '');
 
-    // 1. 提取 <style> 中的 CSS 类名选择器
     const cssClasses = new Set();
     const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
     let sm;
@@ -96,7 +275,6 @@ function extractFrontendFingerprint(rawDoc) {
     }
     const normCss = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, '').toLowerCase();
 
-    // 2. 提取非通用元素 id
     const ids = new Set();
     const idRe = /\bid\s*=\s*["']([^"']{4,64})["']/gi;
     let im;
@@ -107,7 +285,6 @@ function extractFrontendFingerprint(rawDoc) {
         }
     }
 
-    // 3. 提取 body 内的可读纯文本（去除 <head>/<style>/<script> 与标签）
     const bodyMatch = src.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
     const bodySlice = bodyMatch
         ? bodyMatch[1]
@@ -153,12 +330,10 @@ export function areFrontendDocsDuplicate(docA, docB) {
     const fpA = typeof docA === 'string' ? extractFrontendFingerprint(docA) : docA;
     const fpB = typeof docB === 'string' ? extractFrontendFingerprint(docB) : docB;
 
-    // 1. 去除 head/style/script 后正文 HTML 完全相同
     if (fpA.normBodyHtml.length >= 24 && fpA.normBodyHtml === fpB.normBodyHtml) {
         return true;
     }
 
-    // 2. 可见文本高度一致或一方完整包含另一方（例如原始 <pre> 里的 [TIME | 22:18 Tue.] 数据块原样留在已渲染的 outerHTML 里）
     if (fpA.visibleText.length >= 12 && fpB.visibleText.length >= 12) {
         if (fpA.visibleText === fpB.visibleText) return true;
         const shorter = fpA.visibleText.length <= fpB.visibleText.length ? fpA.visibleText : fpB.visibleText;
@@ -168,19 +343,16 @@ export function areFrontendDocsDuplicate(docA, docB) {
         }
     }
 
-    // 3. 共享专属元素 ID + 样式重叠（或共享 >=2 个专属 ID）
     const sharedIds = setCommonCount(fpA.ids, fpB.ids);
     const cssOverlap = setOverlapRatio(fpA.cssClasses, fpB.cssClasses);
     if (sharedIds >= 2) return true;
     if (sharedIds >= 1 && cssOverlap >= 0.45) return true;
 
-    // 4. CSS 规则块高度重合（例如同一份状态栏模板：raw <pre> 与运行后 outerHTML 的 <style> 几乎一致）
     if (fpA.normCss.length >= 60 && fpB.normCss.length >= 60) {
         if (fpA.normCss === fpB.normCss) return true;
         const shortCss = fpA.normCss.length <= fpB.normCss.length ? fpA.normCss : fpB.normCss;
         const longCss = fpA.normCss.length > fpB.normCss.length ? fpA.normCss : fpB.normCss;
         if (shortCss.length >= 80 && longCss.includes(shortCss.slice(0, Math.min(shortCss.length, 220)))) {
-            // 若两者都有明显且完全不同的可见文本（如两个不同数据块套用同套皮肤），则不算重复
             if (fpA.visibleText.length >= 12 && fpB.visibleText.length >= 12) {
                 const sh = fpA.visibleText.length <= fpB.visibleText.length ? fpA.visibleText : fpB.visibleText;
                 const lg = fpA.visibleText.length > fpB.visibleText.length ? fpA.visibleText : fpB.visibleText;
@@ -196,22 +368,19 @@ export function areFrontendDocsDuplicate(docA, docB) {
     return false;
 }
 
-/**
- * 渲染/导出通用升级器：
- * 1. 清理酒馆助手/小白盒残留的“显示前端代码块”按钮；
- * 2. 将前端 HTML <pre><code> 自动还原为 iframe 占位槽；
- * 3. 智能去重：如果旧收藏或捕获结果里同时存在已渲染 iframe 槽位和原始 <pre> 源码块，自动合并为唯一一个干净渲染框（绝不渲染两次）。
- */
 export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = [], preHeightHints = []) {
     const tpl = document.createElement('template');
     tpl.innerHTML = renderedHtml || '';
+
+    // 0. 清理轻舟折叠占位条并解除被隐藏的节点
+    const qzRes = stripQingzhouPlaceholders(tpl.content);
 
     const iframes = Array.isArray(existingIframes)
         ? existingIframes.map((item) => ({ ...item }))
         : [];
     const iframeFps = iframes.map((fr) => extractFrontendFingerprint(fr?.srcdoc || ''));
 
-    // 1. 标记“显示前端代码块”等酒馆助手/小白盒切换按钮
+    // 1. 标记“显示前端代码块”等酒馆助手/小白x切换按钮
     let foundAnyJsrChrome = false;
     const chromeNodes = [];
     for (const el of Array.from(tpl.content.querySelectorAll('*'))) {
@@ -265,7 +434,6 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
         const preFp = extractFrontendFingerprint(trimmed);
         const hintHeight = Number(preHeightHints[preHintIdx++] || 0);
 
-        // 检查是否与已存在的 iframe 槽位属于同一张前端卡片
         let matchedIdx = -1;
         for (let k = 0; k < iframes.length; k++) {
             if (iframes[k]?.srcdoc && areFrontendDocsDuplicate(iframeFps[k], preFp)) {
@@ -275,7 +443,6 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
         }
 
         if (matchedIdx >= 0) {
-            // 优先用干净无污染的原始 <pre> 源码替换旧的 outerHTML，同时保留旧的实测高度
             iframes[matchedIdx] = {
                 srcdoc: trimmed,
                 height: iframes[matchedIdx].height > 30 ? iframes[matchedIdx].height : (hintHeight > 30 ? hintHeight : 0),
@@ -284,7 +451,6 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
 
             const existingSlot = tpl.content.querySelector(`.zheye-iframe-slot[data-iframe-idx="${matchedIdx}"]`);
             if (existingSlot) {
-                // 已有槽位在 DOM 中，直接删除冗余的 <pre>，避免同一内容渲染两次
                 removePreOrWrapper(pre);
             } else {
                 const slot = document.createElement('div');
@@ -308,7 +474,7 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
         replacePreOrWrapper(pre, slot);
     }
 
-    // 3. 终极去重兜底：按文档顺序扫描所有 .zheye-iframe-slot，若存在重复渲染槽位只保留首个
+    // 3. 终极去重兜底：按文档顺序扫描所有 .zheye-iframe-slot，重复槽位只保留首个
     const keptSlotFps = [];
     const allSlots = Array.from(tpl.content.querySelectorAll('.zheye-iframe-slot'));
     for (const slot of allSlots) {
@@ -354,12 +520,48 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
     return {
         html: tpl.innerHTML,
         iframes,
+        hadQingzhouPlaceholder: qzRes.removedCount > 0,
     };
 }
 
 /**
- * 为沙盒 iframe 注入轻量自适应高度脚本（不改动原始存储数据，仅在展示与导出时拼装）
+ * 详情展示与导出通用入口：
+ * 若某条历史收藏是在轻舟折叠状态下保存的（带有折叠占位条且丢失了状态栏），自动剥离占位条并尝试经酒馆正则管线原地恢复状态栏！
  */
+export function resolveEntryRenderable(entry) {
+    const rawRendered = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
+    const upgraded = upgradeFrontendCodeBlocksInHtml(rawRendered, entry.iframes || []);
+    const styles = entry.extractedStyles || '';
+
+    if (upgraded.hadQingzhouPlaceholder && upgraded.iframes.length === 0 && entry.rawText) {
+        const freshHtml = formatViaTavernPipeline(entry.rawText, {
+            name: entry.name,
+            isSystem: false,
+            isUser: entry.isUser,
+            mesId: entry.mesId,
+        });
+        if (freshHtml) {
+            const sanitized = sanitizeHtmlFragment(freshHtml);
+            const recovered = upgradeFrontendCodeBlocksInHtml(sanitized.html, sanitized.iframes);
+            if (recovered.iframes.length > 0 || sanitized.styles.trim()) {
+                return {
+                    html: recovered.html,
+                    iframes: recovered.iframes,
+                    styles: sanitized.styles || styles,
+                    recoveredFromQingzhou: true,
+                };
+            }
+        }
+    }
+
+    return {
+        html: upgraded.html,
+        iframes: upgraded.iframes,
+        styles,
+        recoveredFromQingzhou: false,
+    };
+}
+
 export function buildAutoResizeSrcdoc(rawSrcdoc, token, { baseHref = '' } = {}) {
     let doc = String(rawSrcdoc || '').trim();
     if (!doc) return '';
@@ -664,20 +866,45 @@ export function sanitizeHtmlFragment(htmlString) {
     };
 }
 
-function captureDomRenderedSnapshot(mesEl, rawText) {
-    const mesTextEl = mesEl?.querySelector?.('.mes_text');
-    if (!mesTextEl) {
-        const fallback = basicMarkdownToHtml(stripReasoningFromText(rawText));
-        const upgraded = upgradeFrontendCodeBlocksInHtml(fallback, []);
+function captureFromTavernFallback(rawText, message, mesId) {
+    const formatted = formatViaTavernPipeline(rawText, {
+        name: message?.name,
+        isSystem: Boolean(message?.is_system),
+        isUser: Boolean(message?.is_user),
+        mesId,
+    });
+    if (formatted) {
+        const sanitized = sanitizeHtmlFragment(formatted);
+        const upgraded = upgradeFrontendCodeBlocksInHtml(sanitized.html, sanitized.iframes);
+        const hasCustomRender =
+            Boolean(sanitized.styles.trim()) ||
+            upgraded.iframes.length > 0 ||
+            /<(div|details|table|section|svg|article)\b/i.test(upgraded.html) ||
+            /style\s*=\s*["']/i.test(upgraded.html);
         return {
             renderedHtml: upgraded.html,
-            extractedStyles: '',
+            extractedStyles: sanitized.styles,
             iframes: upgraded.iframes,
-            hasCustomRender: upgraded.iframes.length > 0,
+            hasCustomRender,
         };
     }
 
-    // 1. 记录活 DOM 中所有 iframe 的实际渲染高度与可读 srcdoc
+    const fallback = basicMarkdownToHtml(stripReasoningFromText(rawText));
+    const upgraded = upgradeFrontendCodeBlocksInHtml(fallback, []);
+    return {
+        renderedHtml: upgraded.html,
+        extractedStyles: '',
+        iframes: upgraded.iframes,
+        hasCustomRender: upgraded.iframes.length > 0,
+    };
+}
+
+function captureDomRenderedSnapshot(mesEl, rawText, message = null, mesId = 0, wasQingzhouFolded = false) {
+    const mesTextEl = mesEl?.querySelector?.('.mes_text');
+    if (!mesTextEl) {
+        return captureFromTavernFallback(rawText, message, mesId);
+    }
+
     const liveIframes = Array.from(mesTextEl.querySelectorAll('iframe'));
     const capturedIframes = [];
     const liveHeights = [];
@@ -700,7 +927,8 @@ function captureDomRenderedSnapshot(mesEl, rawText) {
     const clone = mesTextEl.cloneNode(true);
     clone.querySelectorAll?.('.zheye-floor-bar, .zheye-floor-btn, .mes_edit_textarea').forEach((n) => n.remove());
 
-    // 2. 收集克隆里的所有前端 HTML <pre> 源码块与指纹（JSR / 小白盒会隐藏原 <pre> 并额外渲染一个 iframe）
+    const qzClean = stripQingzhouPlaceholders(clone);
+
     const clonePres = Array.from(clone.querySelectorAll('pre'));
     const frontendPreFps = [];
     for (const pre of clonePres) {
@@ -712,9 +940,6 @@ function captureDomRenderedSnapshot(mesEl, rawText) {
     const hasFrontendPre = frontendPreFps.length > 0;
     const preHeightHints = new Array(frontendPreFps.length).fill(0);
 
-    // 3. 去重处理 live iframe：
-    //    凡是与某个前端 <pre> 匹配，或处于 JSR / 小白盒渲染容器内的 iframe，仅借用其真实高度并移除重复 iframe，
-    //    后续统一由干净的 <pre> 还原，彻底避免双重渲染。
     const cloneIframes = Array.from(clone.querySelectorAll('iframe'));
     const finalIframes = [];
     let fallbackPreCursor = 0;
@@ -755,11 +980,8 @@ function captureDomRenderedSnapshot(mesEl, rawText) {
         }
     });
 
-    // 4. 清洗宿主层 script/危险属性，并提取非 iframe 的内联 <style>
     const sanitized = sanitizeHtmlFragment(clone.innerHTML);
     const mergedIframes = [...finalIframes, ...sanitized.iframes];
-
-    // 5. 将所有前端 HTML <pre><code> 升级为沙盒 iframe 占位槽，去重并清除“显示前端代码块”按钮
     const upgraded = upgradeFrontendCodeBlocksInHtml(sanitized.html, mergedIframes, preHeightHints);
 
     const hasCustomRender =
@@ -767,6 +989,13 @@ function captureDomRenderedSnapshot(mesEl, rawText) {
         upgraded.iframes.length > 0 ||
         /<(div|details|table|section|svg|article)\b/i.test(upgraded.html) ||
         /style\s*=\s*["']/i.test(upgraded.html);
+
+    if ((wasQingzhouFolded || qzClean.removedCount > 0 || upgraded.hadQingzhouPlaceholder) && upgraded.iframes.length === 0) {
+        const recovered = captureFromTavernFallback(rawText, message, mesId);
+        if (recovered.iframes.length > 0 || (recovered.hasCustomRender && !hasCustomRender)) {
+            return recovered;
+        }
+    }
 
     return {
         renderedHtml: upgraded.html,
@@ -776,7 +1005,7 @@ function captureDomRenderedSnapshot(mesEl, rawText) {
     };
 }
 
-export function buildEntrySnapshot(mesId, options = {}) {
+export async function buildEntrySnapshot(mesId, options = {}) {
     const ctx = getSTContext();
     const chat = ctx?.chat;
     if (!Array.isArray(chat) || mesId < 0 || mesId >= chat.length) return null;
@@ -786,7 +1015,11 @@ export function buildEntrySnapshot(mesId, options = {}) {
 
     const { swipeId, swipeTotal, rawText } = getSwipeInfo(message);
     const mesEl = options.mesEl || document.querySelector(`#chat > .mes[mesid="${mesId}"]`);
-    const domSnap = captureDomRenderedSnapshot(mesEl, rawText);
+
+    // 轻舟旧楼自动无损展开：如果本层被轻舟折叠了状态栏，收藏前先静默触发展开再抓取
+    const wasQingzhouFolded = mesEl ? await ensureQingzhouUnfoldedInDom(mesEl) : false;
+
+    const domSnap = captureDomRenderedSnapshot(mesEl, rawText, message, mesId, wasQingzhouFolded);
 
     const swipeMeta = Array.isArray(message.swipe_info) ? message.swipe_info[swipeId] : null;
     let reasoning =
@@ -819,19 +1052,19 @@ export function buildEntrySnapshot(mesId, options = {}) {
     };
 }
 
-export function createBookmarkPayload({ mode = 'single', mesId, rangeStart, rangeEnd, title = '', recipeOverride = null }) {
+export async function createBookmarkPayload({ mode = 'single', mesId, rangeStart, rangeEnd, title = '', recipeOverride = null }) {
     const chatMeta = getCurrentChatMeta();
     const ctx = getSTContext();
     if (!chatMeta || !Array.isArray(ctx?.chat)) return null;
 
-    const primaryEntry = buildEntrySnapshot(mesId);
+    const primaryEntry = await buildEntrySnapshot(mesId);
     if (!primaryEntry) return null;
 
     const entries = [];
     let kind = 'single';
 
     if (mode === 'pair' && mesId > 0) {
-        const prevEntry = buildEntrySnapshot(mesId - 1);
+        const prevEntry = await buildEntrySnapshot(mesId - 1);
         if (prevEntry) {
             entries.push(prevEntry);
             entries.push(primaryEntry);
@@ -844,7 +1077,7 @@ export function createBookmarkPayload({ mode = 'single', mesId, rangeStart, rang
         const end = Math.min(ctx.chat.length - 1, Math.max(rangeStart ?? mesId, rangeEnd ?? mesId));
         const cappedEnd = Math.min(end, start + 29);
         for (let i = start; i <= cappedEnd; i++) {
-            const snap = buildEntrySnapshot(i);
+            const snap = await buildEntrySnapshot(i);
             if (snap) entries.push(snap);
         }
         kind = entries.length > 1 ? 'range' : 'single';

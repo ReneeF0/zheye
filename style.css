@@ -834,11 +834,26 @@
 }
 
 .zheye-raw-prose {
-    font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
-    font-size: 15.5px;
-    line-height: 1.85;
-    white-space: pre-wrap;
+    font-family: var(--zy-read-font, "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif);
+    font-size: var(--zy-read-size, 16px);
+    line-height: var(--zy-read-lh, 1.95);
+    letter-spacing: var(--zy-read-ls, 0.035em);
     word-break: break-word;
+    text-rendering: optimizeLegibility;
+}
+
+.zheye-raw-prose p {
+    margin: 0 0 var(--zy-read-pgap, 1em);
+    text-align: var(--zy-read-align, justify);
+    text-justify: inter-ideograph;
+}
+
+.zheye-raw-prose.is-char p {
+    text-indent: var(--zy-read-indent, 2em);
+}
+
+.zheye-raw-prose p:last-child {
+    margin-bottom: 0;
 }
 
 .zheye-reason-box {
@@ -1196,4 +1211,250 @@
     font-size: 14.5px;
     line-height: 1.85;
     color: var(--zy-text);
+}
+
+/* ---------- 分享版式选择与导出字段开关（零毛玻璃） ---------- */
+
+.zheye-expcfg-box {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.zheye-expcfg-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.zheye-expcfg-quick {
+    display: flex;
+    gap: 5px;
+    flex: 0 0 auto;
+}
+
+.zheye-mini-act {
+    border: 1px solid var(--zy-border);
+    background: var(--zy-bg);
+    color: var(--zy-muted);
+    border-radius: 999px;
+    padding: 3px 9px;
+    font-size: 11px;
+    cursor: pointer;
+}
+
+.zheye-mini-act:hover {
+    color: var(--zy-accent);
+    border-color: var(--zy-accent);
+}
+
+.zheye-swatch-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+}
+
+@media (max-width: 460px) {
+    .zheye-swatch-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.zheye-swatch {
+    border: 1.5px solid var(--zy-border);
+    background: var(--zy-bg);
+    color: var(--zy-text);
+    border-radius: 12px;
+    padding: 9px 8px 8px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    transition: border-color 0.14s ease;
+}
+
+.zheye-swatch.is-selected {
+    border-color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+}
+
+.zheye-swatch-thumb {
+    width: 100%;
+    height: 44px;
+    border-radius: 6px;
+    padding: 7px 8px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    box-sizing: border-box;
+}
+
+.zheye-thumb-bar {
+    display: block;
+    width: 42%;
+    height: 2px;
+    border-radius: 1px;
+}
+
+.zheye-thumb-line {
+    display: block;
+    width: 86%;
+    height: 2px;
+    border-radius: 1px;
+    opacity: 0.45;
+}
+
+.zheye-thumb-line.is-short {
+    width: 58%;
+}
+
+.zheye-thumb--editorial {
+    background: #fcfbf8;
+    border: 1px solid #dfd9cd;
+    border-top: 2.5px solid #2a2723;
+}
+.zheye-thumb--editorial .zheye-thumb-bar { background: #b34836; }
+.zheye-thumb--editorial .zheye-thumb-line { background: #201d19; }
+
+.zheye-thumb--letter {
+    background: #faf6ee;
+    border: 1px solid #d5c7b2;
+    outline: 1px solid #dfd5c5;
+    outline-offset: -4px;
+}
+.zheye-thumb--letter .zheye-thumb-bar { background: #a84232; }
+.zheye-thumb--letter .zheye-thumb-line { background: #29241e; }
+
+.zheye-thumb--noir {
+    background: #17191e;
+    border: 1px solid rgba(200, 168, 120, 0.45);
+}
+.zheye-thumb--noir .zheye-thumb-bar { background: #c8a878; }
+.zheye-thumb--noir .zheye-thumb-line { background: #ece8df; }
+
+.zheye-thumb--gallery {
+    background: #ffffff;
+    border: 1px solid #e5e7ec;
+}
+.zheye-thumb--gallery .zheye-thumb-bar { background: #343a46; }
+.zheye-thumb--gallery .zheye-thumb-line { background: #1b1d21; }
+
+.zheye-swatch-name {
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.zheye-swatch-en {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    color: var(--zy-muted);
+}
+
+.zheye-expcfg-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.zheye-export-opt.is-featured {
+    border-color: var(--zy-accent);
+    background: var(--zy-accent-soft);
+}
+
+/* ---------- 分享长图预览弹窗 ---------- */
+
+.zheye-lightbox {
+    position: fixed;
+    inset: 0;
+    z-index: 10350;
+    background: rgba(14, 15, 18, 0.86);
+    display: flex;
+    flex-direction: column;
+    padding-top: var(--tt-inset-top, env(safe-area-inset-top, 0px));
+    padding-bottom: var(--tt-inset-bottom, env(safe-area-inset-bottom, 0px));
+}
+
+.zheye-lightbox-bar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    background: var(--zy-surface);
+    color: var(--zy-text);
+    border-bottom: 1px solid var(--zy-border);
+}
+
+.zheye-lightbox-title {
+    font-size: 12.5px;
+    color: var(--zy-muted);
+}
+
+.zheye-lightbox-acts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.zheye-lightbox-stage {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 18px 14px 36px;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+}
+
+.zheye-lightbox-img {
+    max-width: min(100%, 560px);
+    height: auto;
+    border-radius: 10px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------- 舒适阅读排版面板（零毛玻璃） ---------- */
+
+.zheye-typo-panel {
+    background: var(--zy-surface);
+    border: 1px solid var(--zy-border);
+    border-radius: 14px;
+    padding: 13px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.zheye-typo-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--zy-muted);
+}
+
+.zheye-typo-toggles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.zheye-typo-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12.5px;
+    color: var(--zy-muted);
 }

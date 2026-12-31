@@ -27,6 +27,39 @@ export const DEFAULT_STYLE_TAGS = [
     '氛围拉满',
 ];
 
+export const READING_FONT_STACKS = Object.freeze({
+    serif: '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif',
+    sans: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Helvetica Neue", sans-serif',
+    kai: '"LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "Noto Serif SC", serif',
+});
+
+export function getReadingFontStack(key = 'serif') {
+    return READING_FONT_STACKS[key] || READING_FONT_STACKS.serif;
+}
+
+export const DEFAULT_READING_PREFS = Object.freeze({
+    fontFamily: 'serif',   // 'serif' (雅宋) | 'sans' (清黑) | 'kai' (楷韵)
+    fontSize: 16,          // 14.5 | 16 | 17.5
+    lineHeight: 1.95,      // 1.75 | 1.95 | 2.15
+    paragraphGap: 1.0,     // 0.7 | 1.0 | 1.35 (em)
+    letterSpacing: 0.035,  // 0 | 0.035 | 0.06 (em)
+    firstLineIndent: true, // 首行缩进 2 字
+    justify: true,         // 两端对齐
+});
+
+export const DEFAULT_EXPORT_PREFS = Object.freeze({
+    cardStyle: 'editorial', // 'editorial' (刊页) | 'letter' (笺纸) | 'noir' (影册) | 'gallery' (画廊)
+    showCharHeader: true,   // 角色名与眉栏
+    showTitle: true,        // 摘录标题 / 番外名
+    showFloor: false,       // 楼层号与 Roll 序号
+    showTime: false,        // 收藏日期时间
+    showModel: false,       // 模型名称
+    showPreset: false,      // 预设名称
+    showTags: true,         // 文风标签
+    showNote: true,         // 我的批注
+    showWatermark: true,    // 折页落款印记
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
     theme: 'paper', // 'paper' (晨纸) | 'ink' (墨夜)
     showWandEntry: true,
@@ -40,6 +73,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     customStyleTags: [...DEFAULT_STYLE_TAGS],
     dataFilePath: '',
     maskPrefs: { ...DEFAULT_MASK_PREFS },
+    exportPrefs: { ...DEFAULT_EXPORT_PREFS },
+    readingPrefs: { ...DEFAULT_READING_PREFS },
 });
 
 /** @type {Array<any>} */
@@ -126,6 +161,14 @@ export function getSettings() {
     raw.maskPrefs = {
         ...DEFAULT_MASK_PREFS,
         ...(raw.maskPrefs && typeof raw.maskPrefs === 'object' ? raw.maskPrefs : {}),
+    };
+    raw.exportPrefs = {
+        ...DEFAULT_EXPORT_PREFS,
+        ...(raw.exportPrefs && typeof raw.exportPrefs === 'object' ? raw.exportPrefs : {}),
+    };
+    raw.readingPrefs = {
+        ...DEFAULT_READING_PREFS,
+        ...(raw.readingPrefs && typeof raw.readingPrefs === 'object' ? raw.readingPrefs : {}),
     };
     return raw;
 }
