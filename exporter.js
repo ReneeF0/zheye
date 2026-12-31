@@ -970,10 +970,6 @@ function parseEntryIntoVisualSegments(entry, hideReasoning) {
 
             const txt = extractCleanTextFromNode(el);
             if (txt) pushProse(txt);
-            continue;
-
-            const txt = extractCleanTextFromNode(el);
-            if (txt) pushProse(txt);
         }
     };
 
