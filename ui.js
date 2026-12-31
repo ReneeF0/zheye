@@ -9,6 +9,7 @@ import {
     getAllBookmarks,
     getBookmarkById,
     getFloorBookmarks,
+    getFloorMentionBookmarks,
     getFloorSwipeBookmark,
     getParallelRolls,
     getSettings,
@@ -31,6 +32,7 @@ import {
     getPlainExcerpt,
     stripReasoningFromText,
     resolveEntryRenderable,
+    normalizeProseParagraphsInRoot,
     buildAutoResizeSrcdoc,
 } from './capture.js';
 import {
@@ -125,16 +127,55 @@ export function openFloorPopover(mesId, anchorEl = null) {
 
     const settings = getSettings();
     const msg = ctx.chat[mesId];
+    const isUserFloor = Boolean(msg.is_user);
     const { swipeId, swipeTotal } = getSwipeInfo(msg);
-    const existingForSwipe = getFloorSwipeBookmark(chatMeta.chatKey, mesId, swipeId);
-    const floorAll = getFloorBookmarks(chatMeta.chatKey, mesId);
-    const otherRollsCount = floorAll.filter((b) => Number(b.primary?.swipeId ?? 0) !== swipeId).length;
-    const detected = detectModelAndPreset(msg, swipeId);
 
     const prevMsg = mesId > 0 ? ctx.chat[mesId - 1] : null;
+    const nextMsg = mesId < ctx.chat.length - 1 ? ctx.chat[mesId + 1] : null;
+
     const prevSnippet = prevMsg
         ? String(prevMsg.mes || '').replace(/\s+/g, ' ').trim().slice(0, 34)
         : '';
+    const nextSnippet = nextMsg
+        ? String(nextMsg.mes || '').replace(/\s+/g, ' ').trim().slice(0, 34)
+        : '';
+
+    const nextSwipe = nextMsg ? getSwipeInfo(nextMsg) : { swipeId: 0, swipeTotal: 1 };
+
+    // 在 User 楼层且下方是 Char 回复时，智能读取下一层 Char 的模型与预设
+    const detectTargetMsg = isUserFloor && nextMsg && !nextMsg.is_user ? nextMsg : msg;
+    const detectTargetSwipe = isUserFloor && nextMsg && !nextMsg.is_user ? nextSwipe.swipeId : swipeId;
+    const detected = detectModelAndPreset(detectTargetMsg, detectTargetSwipe);
+
+    const existingForSwipe = getFloorSwipeBookmark(chatMeta.chatKey, mesId, swipeId);
+    const floorAll = isUserFloor
+        ? getFloorMentionBookmarks(chatMeta.chatKey, mesId)
+        : getFloorBookmarks(chatMeta.chatKey, mesId);
+    const otherRollsCount = isUserFloor
+        ? 0
+        : floorAll.filter((b) => Number(b.primary?.swipeId ?? 0) !== swipeId).length;
+
+    // 检查 User 楼层是否已经把「本层 + 下一层当前 Roll」打包收藏过
+    const existingPairNext = isUserFloor && nextMsg
+        ? getFloorMentionBookmarks(chatMeta.chatKey, mesId).find((b) => {
+            if (b.kind !== 'pair' || !Array.isArray(b.entries) || b.entries.length < 2) return false;
+            const firstId = b.entries[0]?.mesId;
+            const secondId = b.entries[1]?.mesId;
+            if (firstId !== mesId || secondId !== mesId + 1) return false;
+            if (!nextMsg.is_user) {
+                return Number(b.primary?.swipeId ?? b.entries[1]?.swipeId ?? 0) === nextSwipe.swipeId;
+            }
+            return true;
+        }) || null
+        : null;
+
+    // 默认连续切片范围：User 楼层自然向下包（32~35），Char 楼层自然向上包（32~33）
+    const defaultRangeStart = isUserFloor
+        ? mesId
+        : Math.max(0, prevMsg?.is_user ? mesId - 1 : mesId - 2);
+    const defaultRangeEnd = isUserFloor
+        ? Math.min(ctx.chat.length - 1, mesId + 3)
+        : mesId;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'zheye-pop-backdrop';
@@ -146,9 +187,96 @@ export function openFloorPopover(mesId, anchorEl = null) {
     sheet.setAttribute('data-zheye-theme', settings.theme);
     sheet.setAttribute('data-tt-mobile-surface', 'free-window');
 
-    const rollBadge = !msg.is_user
+    const rollBadge = !isUserFloor
         ? `Roll ${swipeId + 1}${swipeTotal > 1 ? ` / ${swipeTotal}` : ''}`
         : 'User';
+
+    let actionsHtml = '';
+
+    if (isUserFloor) {
+        // User 楼层：优先向下打包 Char 回复（如 32 User + 33 Char），不再误收 31 Char + 32 User！
+        if (nextMsg) {
+            const nextRollLabel = !nextMsg.is_user
+                ? ` · Roll ${nextSwipe.swipeId + 1}`
+                : '';
+            if (existingPairNext) {
+                actionsHtml += `
+                  <button type="button" class="zheye-pop-btn is-primary" data-act="open-pair-next">
+                    <span class="zheye-pop-btn-title">已打包收藏 #${mesId} + #${mesId + 1}${escapeHtml(nextRollLabel)} · 打开查看</span>
+                    <span class="zheye-pop-btn-desc">查看完整番外渲染、修改标签或分享导出</span>
+                  </button>
+                  <button type="button" class="zheye-pop-btn is-danger" data-act="remove-pair-next">
+                    <span class="zheye-pop-btn-title">取消该双层打包收藏</span>
+                    <span class="zheye-pop-btn-desc">仅删除此条 #${mesId} + #${mesId + 1} 收藏，不影响其他版本</span>
+                  </button>
+                `;
+            } else {
+                actionsHtml += `
+                  <button type="button" class="zheye-pop-btn is-primary" data-act="save-pair-next">
+                    <span class="zheye-pop-btn-title">连同下一层回复打包收藏（#${mesId} + #${mesId + 1}）</span>
+                    <span class="zheye-pop-btn-desc">附带 #${mesId + 1} (${escapeHtml(nextMsg.name || '回复')}${escapeHtml(nextRollLabel)})：${escapeHtml(nextSnippet || '…')}</span>
+                  </button>
+                `;
+            }
+        }
+
+        if (existingForSwipe) {
+            actionsHtml += `
+              <button type="button" class="zheye-pop-btn ${!nextMsg ? 'is-primary' : ''}" data-act="open-existing">
+                <span class="zheye-pop-btn-title">已单独收藏本层 #${mesId} · 打开查看</span>
+                <span class="zheye-pop-btn-desc">查看或编辑这条单层收藏</span>
+              </button>
+              <button type="button" class="zheye-pop-btn is-danger" data-act="remove-existing">
+                <span class="zheye-pop-btn-title">取消单独收藏本层 #${mesId}</span>
+                <span class="zheye-pop-btn-desc">不影响已打包的番外收藏</span>
+              </button>
+            `;
+        } else {
+            actionsHtml += `
+              <button type="button" class="zheye-pop-btn ${!nextMsg ? 'is-primary' : ''}" data-act="save-single">
+                <span class="zheye-pop-btn-title">仅收藏本层（#${mesId}）</span>
+                <span class="zheye-pop-btn-desc">只保存当前这一层 User 内容</span>
+              </button>
+            `;
+        }
+    } else {
+        // Char 楼层：单层收藏 + 向上打包上一层 User 设定（如 32 User + 33 Char）
+        if (existingForSwipe) {
+            actionsHtml += `
+              <button type="button" class="zheye-pop-btn is-primary" data-act="open-existing">
+                <span class="zheye-pop-btn-title">已收藏本版本 · 打开查看与编辑配方</span>
+                <span class="zheye-pop-btn-desc">查看正则渲染、修改文风标签或导出</span>
+              </button>
+              <button type="button" class="zheye-pop-btn is-danger" data-act="remove-existing">
+                <span class="zheye-pop-btn-title">取消收藏当前 Roll</span>
+                <span class="zheye-pop-btn-desc">不影响同一楼层其他已收藏的 Roll</span>
+              </button>
+            `;
+        } else {
+            actionsHtml += `
+              <button type="button" class="zheye-pop-btn is-primary" data-act="save-single">
+                <span class="zheye-pop-btn-title">仅收藏本层（#${mesId}）</span>
+                <span class="zheye-pop-btn-desc">保留当前 Roll 的完整正文与正则渲染画面</span>
+              </button>
+            `;
+        }
+
+        if (prevMsg) {
+            actionsHtml += `
+              <button type="button" class="zheye-pop-btn" data-act="save-pair">
+                <span class="zheye-pop-btn-title">连同上一层打包收藏（#${mesId - 1} + #${mesId}）</span>
+                <span class="zheye-pop-btn-desc">附带 #${mesId - 1} (${escapeHtml(prevMsg.name || '上层')})：${escapeHtml(prevSnippet || '…')}</span>
+              </button>
+            `;
+        }
+    }
+
+    actionsHtml += `
+      <button type="button" class="zheye-pop-btn" data-act="toggle-range">
+        <span class="zheye-pop-btn-title">打包连续多楼层（番外切片）</span>
+        <span class="zheye-pop-btn-desc">自定义起止楼层，合成一段完整剧情存档</span>
+      </button>
+    `;
 
     sheet.innerHTML = `
       <div class="zheye-pop-head">
@@ -159,40 +287,12 @@ export function openFloorPopover(mesId, anchorEl = null) {
         <button type="button" class="zheye-icon-btn" data-act="close" aria-label="关闭">✕</button>
       </div>
 
-      <div class="zheye-pop-actions">
-        ${existingForSwipe ? `
-          <button type="button" class="zheye-pop-btn is-primary" data-act="open-existing">
-            <span class="zheye-pop-btn-title">已收藏本版本 · 打开查看与编辑配方</span>
-            <span class="zheye-pop-btn-desc">查看正则渲染、修改文风标签或导出</span>
-          </button>
-          <button type="button" class="zheye-pop-btn is-danger" data-act="remove-existing">
-            <span class="zheye-pop-btn-title">取消收藏当前 Roll</span>
-            <span class="zheye-pop-btn-desc">不影响同一楼层其他已收藏的 Roll</span>
-          </button>
-        ` : `
-          <button type="button" class="zheye-pop-btn is-primary" data-act="save-single">
-            <span class="zheye-pop-btn-title">仅收藏本层</span>
-            <span class="zheye-pop-btn-desc">保留当前 Roll 的完整正文与正则渲染画面</span>
-          </button>
-        `}
-
-        ${prevMsg ? `
-          <button type="button" class="zheye-pop-btn" data-act="save-pair">
-            <span class="zheye-pop-btn-title">连同上一层打包收藏（番外 / 问答对）</span>
-            <span class="zheye-pop-btn-desc">附带 #${mesId - 1} (${escapeHtml(prevMsg.name || '上层')})：${escapeHtml(prevSnippet || '…')}</span>
-          </button>
-        ` : ''}
-
-        <button type="button" class="zheye-pop-btn" data-act="toggle-range">
-          <span class="zheye-pop-btn-title">打包连续多楼层（番外切片）</span>
-          <span class="zheye-pop-btn-desc">自定义起止楼层，合成一段完整剧情存档</span>
-        </button>
-      </div>
+      <div class="zheye-pop-actions">${actionsHtml}</div>
 
       <div class="zheye-pop-range" hidden>
         <div class="zheye-field-row">
-          <label>起始楼层 <input type="number" class="zheye-input" data-field="rangeStart" min="0" max="${ctx.chat.length - 1}" value="${Math.max(0, mesId - 2)}"></label>
-          <label>结束楼层 <input type="number" class="zheye-input" data-field="rangeEnd" min="0" max="${ctx.chat.length - 1}" value="${mesId}"></label>
+          <label>起始楼层 <input type="number" class="zheye-input" data-field="rangeStart" min="0" max="${ctx.chat.length - 1}" value="${defaultRangeStart}"></label>
+          <label>结束楼层 <input type="number" class="zheye-input" data-field="rangeEnd" min="0" max="${ctx.chat.length - 1}" value="${defaultRangeEnd}"></label>
         </div>
         <input type="text" class="zheye-input" data-field="rangeTitle" placeholder="给这段番外起个标题（可选）">
         <button type="button" class="zheye-btn is-accent is-full" data-act="save-range">确认打包收藏</button>
@@ -215,7 +315,7 @@ export function openFloorPopover(mesId, anchorEl = null) {
 
       ${floorAll.length > 0 ? `
         <div class="zheye-pop-foot">
-          <button type="button" class="zheye-link-btn" data-act="open-floor-all">查看本层全部 ${floorAll.length} 条收藏 →</button>
+          <button type="button" class="zheye-link-btn" data-act="open-floor-all">查看本层相关全部 ${floorAll.length} 条收藏 →</button>
         </div>
       ` : ''}
     `;
@@ -267,7 +367,14 @@ export function openFloorPopover(mesId, anchorEl = null) {
         } else if (act === 'remove-existing' && existingForSwipe) {
             await deleteBookmark(existingForSwipe.id);
             closeFloorPopover();
-            showToast(`已取消收藏 #${mesId} · Roll ${swipeId + 1}`);
+            showToast(`已取消收藏 #${mesId}${!isUserFloor ? ` · Roll ${swipeId + 1}` : ''}`);
+        } else if (act === 'open-pair-next' && existingPairNext) {
+            closeFloorPopover();
+            openLibraryModal({ initialDetailId: existingPairNext.id });
+        } else if (act === 'remove-pair-next' && existingPairNext) {
+            await deleteBookmark(existingPairNext.id);
+            closeFloorPopover();
+            showToast(`已取消收藏 #${mesId} + #${mesId + 1}`);
         } else if (act === 'save-single') {
             const { title, recipeOverride } = readQuickRecipe();
             const payload = await createBookmarkPayload({ mode: 'single', mesId, title, recipeOverride });
@@ -283,6 +390,15 @@ export function openFloorPopover(mesId, anchorEl = null) {
                 await addOrReplaceBookmark(payload);
                 closeFloorPopover();
                 showToast(`已打包收藏 #${mesId - 1} + #${mesId}`, 'success');
+            }
+        } else if (act === 'save-pair-next') {
+            const { title, recipeOverride } = readQuickRecipe();
+            const payload = await createBookmarkPayload({ mode: 'pairNext', mesId, title, recipeOverride });
+            if (payload) {
+                await addOrReplaceBookmark(payload);
+                closeFloorPopover();
+                const rollTxt = nextMsg && !nextMsg.is_user ? ` · Roll ${nextSwipe.swipeId + 1}` : '';
+                showToast(`已打包收藏 #${mesId} + #${mesId + 1}${rollTxt}`, 'success');
             }
         } else if (act === 'toggle-range') {
             const box = sheet.querySelector('.zheye-pop-range');
@@ -1435,19 +1551,29 @@ function buildShadowTypographyCss(rp, isDark, isUser) {
         word-break: break-word;
         text-rendering: optimizeLegibility;
       }
-      .zheye-shadow-content > p {
-        margin: 0 0 ${rp.paragraphGap}em;
-        text-indent: ${indentVal};
-        text-align: ${alignVal};
+      /* 彻底关闭浏览器给 <q> 标签额外自动添加的一对引号，防止出现 ““双引号”” */
+      q {
+        quotes: none;
+      }
+      q::before,
+      q::after {
+        content: none !important;
+      }
+      .zheye-shadow-content p.zy-prose-p {
+        margin: 0 0 ${rp.paragraphGap}em !important;
+        font-family: ${fontStack} !important;
+        font-size: ${rp.fontSize}px !important;
+        line-height: ${rp.lineHeight} !important;
+        letter-spacing: ${rp.letterSpacing}em !important;
+        text-indent: ${indentVal} !important;
+        text-align: ${alignVal} !important;
         text-justify: inter-ideograph;
       }
-      .zheye-shadow-content > p:last-child { margin-bottom: 0; }
-      .zheye-shadow-content > p:has(> img:only-child),
-      .zheye-shadow-content > p:has(> br:only-child) {
-        text-indent: 0;
+      .zheye-shadow-content p.zy-prose-p:last-child {
+        margin-bottom: 0 !important;
       }
-      p { margin: 0 0 ${rp.paragraphGap}em; }
-      p:last-child { margin-bottom: 0; }
+      p:not([style]) { margin: 0 0 ${rp.paragraphGap}em; }
+      p:not([style]):last-child { margin-bottom: 0; }
       img { max-width: 100%; height: auto; border-radius: 8px; }
       blockquote {
         margin: 0.8em 0;
@@ -1544,7 +1670,7 @@ function renderStageEntries(stageEl, entries, theme) {
             const rawDiv = document.createElement('div');
             rawDiv.className = `zheye-raw-prose ${entry.isUser ? 'is-user' : 'is-char'}`;
             const cleanText = modalState.hideReasoning ? stripReasoningFromText(entry.rawText) : entry.rawText;
-            const paras = String(cleanText || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+            const paras = String(cleanText || '').split(/\r?\n/).map((line) => line.replace(/^[\s\u3000\u00A0]+|[\s\u3000\u00A0]+$/g, '')).filter(Boolean);
             rawDiv.innerHTML = paras.length
                 ? paras.map((p) => `<p>${escapeHtml(p)}</p>`).join('')
                 : `<p>${escapeHtml(cleanText || '')}</p>`;
@@ -1572,6 +1698,7 @@ function renderStageEntries(stageEl, entries, theme) {
             const contentWrap = document.createElement('div');
             contentWrap.className = 'zheye-shadow-content';
             contentWrap.innerHTML = resolved.html;
+            normalizeProseParagraphsInRoot(contentWrap);
 
             if (resolved.iframes.length > 0) {
                 const baseHref = `${window.location.origin}/`;

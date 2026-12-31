@@ -6,7 +6,7 @@
  * - 高清书签长图 PNG：2x Retina 杂志级排版（纸纹肌理、双线眉栏、状态栏/正则真实渲染 + 9 款打码 + 导出前实时预览）
  */
 
-import { stripReasoningFromText, resolveEntryRenderable, buildAutoResizeSrcdoc } from './capture.js';
+import { stripReasoningFromText, resolveEntryRenderable, normalizeProseParagraphsHtml, buildAutoResizeSrcdoc } from './capture.js';
 import { MODULE_NAME, DEFAULT_EXPORT_PREFS, DEFAULT_READING_PREFS, getReadingFontStack, getSettings, getSTContext } from './storage.js';
 import {
     DEFAULT_MASK_PREFS,
@@ -221,7 +221,8 @@ function renderEntryHtmlForExport(entry, idx, hideReasoning, compiled, maskConfi
         : '';
 
     const upgraded = resolveEntryRenderable(entry);
-    let bodyHtml = compiled.active ? maskHtmlFragment(upgraded.html, compiled, maskConfig) : upgraded.html;
+    const normalizedHtml = normalizeProseParagraphsHtml(upgraded.html);
+    let bodyHtml = compiled.active ? maskHtmlFragment(normalizedHtml, compiled, maskConfig) : normalizedHtml;
 
     if (upgraded.iframes.length > 0) {
         upgraded.iframes.forEach((fr, fIdx) => {
@@ -464,6 +465,8 @@ export function buildStandaloneHtml(bookmarks, {
     letter-spacing: 0.04em;
   }
   .zy-exp-speaker { font-weight: 600; color: var(--text); }
+  q { quotes: none; }
+  q::before, q::after { content: none !important; }
   .zy-exp-render {
     font-size: ${readPrefs.fontSize}px;
     line-height: ${readPrefs.lineHeight};
@@ -471,19 +474,17 @@ export function buildStandaloneHtml(bookmarks, {
     overflow-wrap: break-word;
     word-break: break-word;
   }
-  .zy-exp-render > p {
-    margin: 0 0 ${readPrefs.paragraphGap}em;
-    text-align: ${readPrefs.justify ? 'justify' : 'left'};
+  .zy-exp-render p.zy-prose-p {
+    margin: 0 0 ${readPrefs.paragraphGap}em !important;
+    line-height: ${readPrefs.lineHeight} !important;
+    letter-spacing: ${readPrefs.letterSpacing}em !important;
+    text-align: ${readPrefs.justify ? 'justify' : 'left'} !important;
     text-justify: inter-ideograph;
   }
-  .zy-exp-entry.is-char .zy-exp-render > p {
-    text-indent: ${readPrefs.firstLineIndent ? '2em' : '0'};
+  .zy-exp-entry.is-char .zy-exp-render p.zy-prose-p {
+    text-indent: ${readPrefs.firstLineIndent ? '2em' : '0'} !important;
   }
-  .zy-exp-entry.is-char .zy-exp-render > p:has(> img:only-child),
-  .zy-exp-entry.is-char .zy-exp-render > p:has(> br:only-child) {
-    text-indent: 0;
-  }
-  .zy-exp-render > p:last-child { margin-bottom: 0; }
+  .zy-exp-render p.zy-prose-p:last-child { margin-bottom: 0 !important; }
   .zy-exp-render img { max-width: 100%; height: auto; border-radius: 8px; }
   .zy-exp-iframe {
     display: block;
@@ -851,6 +852,8 @@ async function rasterizeInlineRegexHtml(fragmentHtml, extractedStyles, targetWid
     word-break: break-word;
   }
   * { box-sizing: border-box; }
+  q { quotes: none; }
+  q::before, q::after { content: none !important; }
   img { max-width: 100%; height: auto; border-radius: 8px; }
   ${extractedStyles || ''}
 </style>
@@ -860,7 +863,7 @@ async function rasterizeInlineRegexHtml(fragmentHtml, extractedStyles, targetWid
     return await rasterizeFrontendSrcdoc(fullDoc, targetWidth, { palette, isDark, dpr, compiled, maskConfig });
 }
 
-function isCustomStyledRegexElement(el, extractedStyles) {
+function isOwnCustomStyledElement(el, extractedStyles) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
     const tag = el.tagName.toLowerCase();
     if (tag === 'table' || tag === 'details' || tag === 'svg' || tag === 'figure') return true;
@@ -870,7 +873,6 @@ function isCustomStyledRegexElement(el, extractedStyles) {
         const tokens = cls.split(/\s+/).filter(Boolean);
         if (tokens.some((c) => extractedStyles.includes(`.${c}`))) return true;
     }
-    if (el.querySelector('[style], table, details, svg')) return true;
     return false;
 }
 
@@ -937,28 +939,15 @@ function parseEntryIntoVisualSegments(entry, hideReasoning) {
                 continue;
             }
 
+            const ownStyled = isOwnCustomStyledElement(el, extractedStyles);
             const hasNestedSlot = Boolean(el.querySelector('.zheye-iframe-slot'));
-            if (hasNestedSlot) {
+            if (hasNestedSlot && !ownStyled) {
                 walkNodes(el);
                 continue;
             }
 
-            const isGenericWrapper = (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'main') &&
-                !isCustomStyledRegexElement(el, extractedStyles);
-            if (isGenericWrapper && el.children.length > 0) {
-                walkNodes(el);
-                continue;
-            }
-
-            const isSimpleProseTag = (tag === 'p' || tag === 'blockquote' || tag === 'ul' || tag === 'ol' || /^h[1-6]$/.test(tag) || tag === 'span') &&
-                !isCustomStyledRegexElement(el, extractedStyles);
-            if (isSimpleProseTag) {
-                const txt = extractCleanTextFromNode(el);
-                if (txt) pushProse(txt);
-                continue;
-            }
-
-            if (isCustomStyledRegexElement(el, extractedStyles)) {
+            // 自身带有 style / 样式类 / 表格 / SVG 的元素作为独立正则卡片栅格化（如名录卡）
+            if (ownStyled) {
                 const fallbackText = extractCleanTextFromNode(el);
                 segments.push({
                     kind: 'regexHtml',
@@ -968,6 +957,20 @@ function parseEntryIntoVisualSegments(entry, hideReasoning) {
                 });
                 continue;
             }
+
+            // 任意无自身样式的外层语义容器（如 <content> / <div> / <section>），若内部含子块元素则递归拆解
+            const hasBlockChildren = Boolean(el.querySelector('p, div, section, article, table, details, svg, blockquote, ul, ol, .zheye-iframe-slot'));
+            if (tag !== 'p' && tag !== 'blockquote' && hasBlockChildren) {
+                walkNodes(el);
+                continue;
+            }
+
+            // 跳过空标记或时间锚点辅助标签
+            if (tag === 'bbs_start' || tag === 'bbs_end') continue;
+
+            const txt = extractCleanTextFromNode(el);
+            if (txt) pushProse(txt);
+            continue;
 
             const txt = extractCleanTextFromNode(el);
             if (txt) pushProse(txt);
@@ -1244,6 +1247,8 @@ export async function renderBookmarkPngCanvas(bookmark, { hideReasoning = true, 
                             fontSize: proseFontSize,
                             maskConfig,
                             firstLineIndentPx: proseIndentPx,
+                            stripLeadingSpaces: true,
+                            addParaGap: true,
                         });
                         blocks.push({ type: 'prose', y, lines: cLines, drawQuote: false });
                         y += Math.max(proseLineH, measureProseLinesHeight(cLines, proseLineH, proseBlankH)) + 16;
@@ -1255,6 +1260,8 @@ export async function renderBookmarkPngCanvas(bookmark, { hideReasoning = true, 
                         fontSize: proseFontSize,
                         maskConfig,
                         firstLineIndentPx: proseIndentPx,
+                        stripLeadingSpaces: true,
+                        addParaGap: true,
                     });
                     const shouldQuote = !openingQuoteDrawn && (styleObj.id === 'editorial' || styleObj.id === 'noir');
                     if (shouldQuote) openingQuoteDrawn = true;

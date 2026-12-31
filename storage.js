@@ -81,6 +81,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
 let bookmarksCache = [];
 /** @type {Map<string, Array<any>>} */
 let floorIndexMap = new Map();
+/** @type {Map<string, Array<any>>} */
+let floorMentionMap = new Map();
 let isLoaded = false;
 let ttDbHandle = null;
 let ttMetaCache = { version: 1, nextNodeId: 100, itemNodeIds: [], updatedAt: 0 };
@@ -234,10 +236,12 @@ function makeFloorKey(chatKey, mesId) {
 
 function rebuildFloorIndex() {
     const map = new Map();
+    const mentionMap = new Map();
     for (const item of bookmarksCache) {
         const chatKey = item?.chat?.chatKey || '';
+        if (!chatKey) continue;
         const mesId = item?.primary?.mesId;
-        if (chatKey && Number.isInteger(mesId)) {
+        if (Number.isInteger(mesId)) {
             const key = makeFloorKey(chatKey, mesId);
             let list = map.get(key);
             if (!list) {
@@ -246,8 +250,25 @@ function rebuildFloorIndex() {
             }
             list.push(item);
         }
+        const entries = Array.isArray(item?.entries) && item.entries.length > 0
+            ? item.entries
+            : item?.primary ? [item.primary] : [];
+        const seenFloors = new Set();
+        for (const en of entries) {
+            const fid = en?.mesId;
+            if (!Number.isInteger(fid) || seenFloors.has(fid)) continue;
+            seenFloors.add(fid);
+            const mKey = makeFloorKey(chatKey, fid);
+            let mList = mentionMap.get(mKey);
+            if (!mList) {
+                mList = [];
+                mentionMap.set(mKey, mList);
+            }
+            mList.push(item);
+        }
     }
     floorIndexMap = map;
+    floorMentionMap = mentionMap;
 }
 
 export function getAllBookmarks() {
@@ -261,6 +282,11 @@ export function getBookmarkById(id) {
 export function getFloorBookmarks(chatKey, mesId) {
     if (!chatKey || !Number.isInteger(Number(mesId))) return [];
     return floorIndexMap.get(makeFloorKey(chatKey, mesId)) || [];
+}
+
+export function getFloorMentionBookmarks(chatKey, mesId) {
+    if (!chatKey || !Number.isInteger(Number(mesId))) return [];
+    return floorMentionMap.get(makeFloorKey(chatKey, mesId)) || [];
 }
 
 export function getFloorSwipeBookmark(chatKey, mesId, swipeId) {

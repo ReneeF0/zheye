@@ -528,6 +528,115 @@ export function upgradeFrontendCodeBlocksInHtml(renderedHtml, existingIframes = 
  * 详情展示与导出通用入口：
  * 若某条历史收藏是在轻舟折叠状态下保存的（带有折叠占位条且丢失了状态栏），自动剥离占位条并尝试经酒馆正则管线原地恢复状态栏！
  */
+
+const PROSE_PROTECTED_ANCESTOR_SELECTOR = '[style], table, details, pre, code, blockquote, figure, svg, .zheye-iframe-slot';
+
+function trimLeadingSpacesInNode(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+        if (!node.nodeValue) continue;
+        const cleaned = node.nodeValue.replace(/^[\s\u3000\u00A0]+/, '');
+        node.nodeValue = cleaned;
+        if (cleaned.length > 0) {
+            return;
+        }
+    }
+}
+
+function hasMeaningfulProseContent(el) {
+    if (!el) return false;
+    if (el.querySelector('img, svg, iframe, .zheye-iframe-slot, video, audio')) return true;
+    return Boolean((el.textContent || '').replace(/[\s\u3000\u00A0]+/g, '').length > 0);
+}
+
+/**
+ * 规范化正文段落结构（专门适配 <content> 等预设包裹层、单换行 <br> 伪段落与原文全角空格 　　）：
+ * 1. 绝不触碰带有内联 style 的美化卡片（如名录卡、状态栏）、表格、折叠框、代码块与 iframe 槽位；
+ * 2. 将普通正文 <p> 中用 <br> 粘在一起的多行拆成独立的 <p class="zy-prose-p">，确保段距与首行缩进每段一致；
+ * 3. 统一剥离正文段首的硬编码全角空格(\u3000)与普通空格，完全交由排版面板的「首行缩进」开关控制。
+ */
+export function normalizeProseParagraphsInRoot(root) {
+    if (!root) return;
+    const doc = root.ownerDocument || document;
+
+    const candidates = Array.from(root.querySelectorAll('p'));
+    for (const p of candidates) {
+        if (!p.parentNode) continue;
+        if (p.hasAttribute('style')) continue;
+        if (p.closest(PROSE_PROTECTED_ANCESTOR_SELECTOR)) continue;
+        // 含块级自定义卡片或 iframe 槽位的段落不做拆分
+        if (p.querySelector('div[style], table, details, iframe, .zheye-iframe-slot, pre')) continue;
+
+        const hasBr = Boolean(p.querySelector('br'));
+        if (!hasBr) {
+            trimLeadingSpacesInNode(p);
+            if (hasMeaningfulProseContent(p) && !p.querySelector('img:only-child')) {
+                p.classList.add('zy-prose-p');
+            }
+            continue;
+        }
+
+        // 检查 <br> 是否为直接子节点；若是，按 <br> 拆成多个独立 <p class="zy-prose-p">
+        const directChildren = Array.from(p.childNodes);
+        const hasDirectBr = directChildren.some(
+            (n) => n.nodeType === Node.ELEMENT_NODE && n.tagName.toLowerCase() === 'br',
+        );
+
+        if (!hasDirectBr) {
+            trimLeadingSpacesInNode(p);
+            if (hasMeaningfulProseContent(p)) {
+                p.classList.add('zy-prose-p');
+            }
+            continue;
+        }
+
+        const groups = [];
+        let cur = [];
+        for (const child of directChildren) {
+            if (child.nodeType === Node.ELEMENT_NODE && child.tagName.toLowerCase() === 'br') {
+                if (cur.length > 0) {
+                    groups.push(cur);
+                    cur = [];
+                }
+            } else {
+                cur.push(child);
+            }
+        }
+        if (cur.length > 0) groups.push(cur);
+
+        const frag = doc.createDocumentFragment();
+        for (const nodes of groups) {
+            const np = doc.createElement('p');
+            if (p.className) np.className = p.className;
+            for (const n of nodes) {
+                np.appendChild(n);
+            }
+            trimLeadingSpacesInNode(np);
+            if (hasMeaningfulProseContent(np)) {
+                if (!np.querySelector('img:only-child')) {
+                    np.classList.add('zy-prose-p');
+                }
+                frag.appendChild(np);
+            }
+        }
+
+        if (frag.childNodes.length > 0) {
+            p.replaceWith(frag);
+        } else {
+            p.remove();
+        }
+    }
+}
+
+export function normalizeProseParagraphsHtml(htmlString) {
+    if (!htmlString) return '';
+    const tpl = document.createElement('template');
+    tpl.innerHTML = htmlString;
+    normalizeProseParagraphsInRoot(tpl.content);
+    return tpl.innerHTML;
+}
+
 export function resolveEntryRenderable(entry) {
     const rawRendered = entry.renderedHtml || `<p>${escapeHtml(stripReasoningFromText(entry.rawText)).replace(/\n/g, '<br>')}</p>`;
     const upgraded = upgradeFrontendCodeBlocksInHtml(rawRendered, entry.iframes || []);
@@ -1062,8 +1171,22 @@ export async function createBookmarkPayload({ mode = 'single', mesId, rangeStart
 
     const entries = [];
     let kind = 'single';
+    let effectivePrimary = primaryEntry;
 
-    if (mode === 'pair' && mesId > 0) {
+    if (mode === 'pairNext' && mesId < ctx.chat.length - 1) {
+        const nextEntry = await buildEntrySnapshot(mesId + 1);
+        if (nextEntry) {
+            entries.push(primaryEntry);
+            entries.push(nextEntry);
+            kind = 'pair';
+            // User 楼层向下打包 Char 回复时，以 Char 回复为主锚点（正确抓取模型/预设/Roll 与正文摘要）
+            if (primaryEntry.isUser && !nextEntry.isUser) {
+                effectivePrimary = nextEntry;
+            }
+        } else {
+            entries.push(primaryEntry);
+        }
+    } else if (mode === 'pair' && mesId > 0) {
         const prevEntry = await buildEntrySnapshot(mesId - 1);
         if (prevEntry) {
             entries.push(prevEntry);
@@ -1081,13 +1204,17 @@ export async function createBookmarkPayload({ mode = 'single', mesId, rangeStart
             if (snap) entries.push(snap);
         }
         kind = entries.length > 1 ? 'range' : 'single';
+        if (effectivePrimary.isUser && entries.length > 1) {
+            const firstChar = entries.find((en) => !en.isUser);
+            if (firstChar) effectivePrimary = firstChar;
+        }
     } else {
         entries.push(primaryEntry);
         kind = 'single';
     }
 
-    const msg = ctx.chat[mesId];
-    const detected = detectModelAndPreset(msg, primaryEntry.swipeId);
+    const primaryMsg = ctx.chat[effectivePrimary.mesId] || ctx.chat[mesId];
+    const detected = detectModelAndPreset(primaryMsg, effectivePrimary.swipeId);
 
     const id = `zy_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
@@ -1098,7 +1225,7 @@ export async function createBookmarkPayload({ mode = 'single', mesId, rangeStart
         createdAt: Date.now(),
         updatedAt: Date.now(),
         chat: chatMeta,
-        primary: primaryEntry,
+        primary: effectivePrimary,
         entries,
         recipe: {
             model: recipeOverride?.model ?? detected.model,

@@ -629,19 +629,40 @@ export function measureMaskTokenCanvas(ctx, token, { font, sansFont, fontSize, m
     return Math.ceil(w);
 }
 
-export function wrapMaskedCanvasText(ctx, text, maxWidth, compiled, { font, sansFont, fontSize, maskConfig, firstLineIndentPx = 0 }) {
+export function wrapMaskedCanvasText(ctx, text, maxWidth, compiled, {
+    font,
+    sansFont,
+    fontSize,
+    maskConfig,
+    firstLineIndentPx = 0,
+    stripLeadingSpaces = false,
+    addParaGap = false,
+}) {
     const lines = [];
     const paras = String(text || '').split(/\r?\n/);
 
     ctx.save();
     ctx.font = font;
 
-    for (const para of paras) {
-        const trimmedPara = para.trim();
+    let hasEmittedPara = false;
+    for (const rawPara of paras) {
+        const trimmedPara = rawPara.replace(/^[\s\u3000\u00A0]+|[\s\u3000\u00A0]+$/g, '');
         if (!trimmedPara) {
-            lines.push([]);
+            if (!addParaGap && lines.length > 0 && lines[lines.length - 1].length > 0) {
+                lines.push([]);
+            }
             continue;
         }
+        // 统一段距：连续两个非空自然段之间自动插入一个标准段间距（不重复叠加空行）
+        if (addParaGap && hasEmittedPara) {
+            lines.push([]);
+        }
+        hasEmittedPara = true;
+
+        const para = stripLeadingSpaces
+            ? rawPara.replace(/^[\s\u3000\u00A0]+/, '')
+            : rawPara;
+
         const tokens = compiled?.active ? tokenizeMaskedText(para, compiled) : [{ type: 'text', text: para }];
         let curLine = [];
         let curWidth = 0;

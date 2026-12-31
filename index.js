@@ -13,6 +13,7 @@ import {
     onStoreChange,
     getFloorSwipeBookmark,
     getFloorDistinctRollCount,
+    getFloorMentionBookmarks,
     addOrReplaceBookmark,
     cleanAllExtensionData,
     getSTContext,
@@ -192,32 +193,50 @@ function updateSingleFloorVisual(mesEl, mesId) {
     const ctx = getSTContext();
     const msg = ctx?.chat?.[mesId];
     const { swipeId } = getSwipeInfo(msg);
+    const isUser = Boolean(msg?.is_user);
 
-    const isCurrentSaved = chatMeta ? Boolean(getFloorSwipeBookmark(chatMeta.chatKey, mesId, swipeId)) : false;
+    const isDirectSaved = chatMeta ? Boolean(getFloorSwipeBookmark(chatMeta.chatKey, mesId, swipeId)) : false;
     const totalRolls = chatMeta ? getFloorDistinctRollCount(chatMeta.chatKey, mesId) : 0;
+    const mentionedCount = isUser && chatMeta ? getFloorMentionBookmarks(chatMeta.chatKey, mesId).length : 0;
+
+    const isCurrentSaved = isUser ? (isDirectSaved || mentionedCount > 0) : isDirectSaved;
+    const badgeCount = isUser ? mentionedCount : totalRolls;
 
     mesEl.querySelectorAll('.zheye-floor-btn').forEach((btn) => {
         btn.setAttribute('data-zheye-mesid', String(mesId));
         btn.classList.toggle('is-saved', isCurrentSaved);
-        btn.classList.toggle('has-other-rolls', !isCurrentSaved && totalRolls > 0);
+        btn.classList.toggle('has-other-rolls', !isUser && !isCurrentSaved && totalRolls > 0);
         const ico = btn.querySelector('.zheye-btn-ico');
         if (ico) {
             ico.innerHTML = isCurrentSaved ? ICON_BOOKMARK_FILLED : ICON_BOOKMARK_OUTLINE;
         }
         const badge = btn.querySelector('.zheye-btn-badge');
         if (badge) {
-            if (totalRolls > 1 || (!isCurrentSaved && totalRolls > 0)) {
+            if (isUser) {
+                if (badgeCount > 1) {
+                    badge.textContent = String(badgeCount);
+                    badge.hidden = false;
+                } else {
+                    badge.hidden = true;
+                }
+            } else if (totalRolls > 1 || (!isCurrentSaved && totalRolls > 0)) {
                 badge.textContent = String(totalRolls);
                 badge.hidden = false;
             } else {
                 badge.hidden = true;
             }
         }
-        btn.title = isCurrentSaved
-            ? `已收藏本 Roll（本层共珍藏 ${totalRolls} 个版本）`
-            : totalRolls > 0
-                ? `收藏当前 Roll（本层已珍藏 ${totalRolls} 个其他版本）`
-                : '折页收藏';
+        if (isUser) {
+            btn.title = isCurrentSaved
+                ? `本层已收进折页（共 ${Math.max(1, badgeCount)} 条相关收藏）`
+                : '折页收藏（支持连同下一层回复打包）';
+        } else {
+            btn.title = isCurrentSaved
+                ? `已收藏本 Roll（本层共珍藏 ${totalRolls} 个版本）`
+                : totalRolls > 0
+                    ? `收藏当前 Roll（本层已珍藏 ${totalRolls} 个其他版本）`
+                    : '折页收藏';
+        }
     });
 }
 
